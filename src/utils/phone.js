@@ -168,7 +168,7 @@ export const applyPhoneContractToValue = (
     const isoRaw = value.phoneCountryIso;
     const codeRaw = value.phoneCountryCode;
 
-    const phoneEmpty = phoneRaw == null || phoneRaw === '';
+    const phoneEmpty = phoneRaw == null || String(phoneRaw).trim() === '';
     const hasIso = isoRaw != null && String(isoRaw).trim() !== '';
     const hasSuppliedCode = codeRaw != null && String(codeRaw).trim() !== '';
 

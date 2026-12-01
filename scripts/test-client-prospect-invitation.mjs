@@ -123,7 +123,7 @@ async function main() {
         fail('2. Client role', `status=${clientCreate.status}`);
     }
 
-    // 3. Invalid name / phone rejected
+    // 3. Invalid name / phone rejected; empty phone is optional.
     const badName = await request('POST', '/client-prospect-invitations', {
         token: tokenTrainer,
         body: { clientName: 'A', phone: '15551234567' },
@@ -132,8 +132,13 @@ async function main() {
         token: tokenTrainer,
         body: { clientName: 'Ada Lovelace', phone: '123' },
     });
-    if (badName.status === 400 && badPhone.status === 400) {
-        pass('3. Invalid name and phone are rejected');
+    const emptyPhone = await request('POST', '/client-prospect-invitations', {
+        token: tokenTrainer,
+        body: { clientName: 'No Phone Prospect', phone: '' },
+    });
+    if (badName.status === 400 && badPhone.status === 400 && emptyPhone.status === 201) {
+        pass('3. Invalid name and phone are rejected; empty phone is accepted');
+        createdInviteIds.push(emptyPhone.json?.data?.invitationId);
     } else {
         fail(
             '3. Invalid name/phone',

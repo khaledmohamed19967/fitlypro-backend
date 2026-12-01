@@ -4,7 +4,7 @@ import { applyPhoneContractToValue } from '../../utils/phone.js';
 
 /**
  * POST /api/v1/client-prospect-invitations
- * Coach supplies prospect display name + WhatsApp phone only.
+ * Coach supplies prospect display name and optionally a WhatsApp phone.
  * Structured: phone + phoneCountryIso → E.164. Legacy: digits-only phone without ISO.
  */
 export const validateCreateClientProspectInvitation = Joi.object({
@@ -20,10 +20,7 @@ export const validateCreateClientProspectInvitation = Joi.object({
             'any.required': 'Client name is required',
         }),
 
-    phone: Joi.string().required().messages({
-        'string.empty': 'Phone number is required',
-        'any.required': 'Phone number is required',
-    }),
+    phone: Joi.string().optional().allow('', null),
     phoneCountryIso: Joi.string().trim().uppercase().length(2).optional().allow('', null),
     phoneCountryCode: Joi.string().trim().optional().allow('', null),
 
@@ -40,7 +37,7 @@ export const validateCreateClientProspectInvitation = Joi.object({
 })
     .custom((value, helpers) =>
         applyPhoneContractToValue(value, helpers, {
-            required: true,
+            required: false,
             legacyStripNonDigits: true,
         })
     )
