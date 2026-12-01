@@ -1252,14 +1252,15 @@ package.json   # added "seed:exercises"
 ### Seed command
 
 ```text
-npm run seed:exercises
+npm run seed:exercises -- --target testing
 # or
-pnpm run seed:exercises
+pnpm run seed:exercises -- --target testing
 ```
 
-Runs: `node src/modules/exercises/exercise.seed.js`
+Runs: `node src/modules/exercises/exercise.seed.js --target testing`
 
-Uses existing `.env` / `APP_DB_URL` via `src/config/index.js`. No hardcoded Mongo URI.
+Uses `.env` only after confirming the explicit Testing target and Production
+separation. No hardcoded Mongo URI.
 
 ### Dataset
 
@@ -1365,8 +1366,8 @@ docs/exercise-library/FREE_EXERCISE_DB_IMPORT_REPORT.md
 ### Commands
 
 ```text
-pnpm run import:exercises -- --dry-run   # normalize + validate + collision detect; MongoDB writes = 0
-pnpm run import:exercises               # upsert into MongoDB
+pnpm run import:exercises -- --target testing --dry-run   # normalize + validate + collision detect; MongoDB writes = 0
+pnpm run import:exercises -- --target testing             # upsert into Testing MongoDB
 ```
 
 ### Ownership / source
