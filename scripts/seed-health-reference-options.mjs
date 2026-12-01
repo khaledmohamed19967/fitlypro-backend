@@ -1,72 +1,95 @@
 /**
  * System health reference catalog seed.
  *
- * Usage: node scripts/seed-health-reference-options.mjs
+ * Usage: node scripts/seed-health-reference-options.mjs development
+ *        node scripts/seed-health-reference-options.mjs testing
  *
- * Upserts by (category, code). Preserves document _id on re-run.
- * Updates label, sortOrder, and status from seed data only (catalog metadata).
- * Does not modify User or NutritionProfile documents.
+ * Inserts missing catalog options by (category, code), preserving every existing
+ * document. Requires an explicitly selected non-production environment.
  */
 
-import 'dotenv/config';
+import fs from 'node:fs';
+import dotenv from 'dotenv';
 import mongoose from 'mongoose';
 
 import HealthReferenceOption from '../src/modules/health-reference/health-reference.model.js';
 import { HEALTH_REFERENCE_SEED_OPTIONS } from '../src/modules/health-reference/health-reference.seed-data.js';
 
+const TARGETS = {
+    development: '.env.development',
+    testing: '.env',
+};
+
 const upsertOption = async (item) => {
-    const result = await HealthReferenceOption.findOneAndUpdate(
+    const result = await HealthReferenceOption.updateOne(
         { category: item.category, code: item.code },
         {
-            $set: {
+            $setOnInsert: {
+                category: item.category,
+                code: item.code,
                 label: item.label,
                 sortOrder: item.sortOrder,
                 status: 'active',
             },
-            $setOnInsert: {
-                category: item.category,
-                code: item.code,
-            },
         },
-        { upsert: true, new: true, runValidators: true }
+        { upsert: true, runValidators: true }
     );
 
-    const created = result.createdAt?.getTime() === result.updatedAt?.getTime();
-    return created ? 'created' : 'updated';
+    return result.upsertedCount ? 'created' : 'existing';
 };
 
 const main = async () => {
-    if (!process.env.APP_DB_URL) {
-        throw new Error('APP_DB_URL is required');
+    const target = process.argv[2];
+    const envFile = TARGETS[target];
+    if (!envFile) {
+        throw new Error('Choose an explicit target: development or testing');
     }
 
-    await mongoose.connect(process.env.APP_DB_URL);
+    if (!fs.existsSync(envFile)) throw new Error(`Missing target configuration: ${envFile}`);
+    const env = dotenv.parse(fs.readFileSync(envFile));
+    const dbUrl = env.APP_DB_URL;
+    if (!dbUrl) throw new Error(`APP_DB_URL is required in ${envFile}`);
 
-    const stats = { created: 0, updated: 0, errors: [] };
+    const parsed = new URL(dbUrl);
+    if (/prod/i.test(parsed.hostname) || parsed.hostname.toLowerCase().includes('fitlyprocluster')) {
+        throw new Error('Refusing to seed a Production MongoDB host');
+    }
 
-    for (const item of HEALTH_REFERENCE_SEED_OPTIONS) {
-        try {
-            const outcome = await upsertOption(item);
-            stats[outcome] += 1;
-            console.log(`${outcome.toUpperCase()}: ${item.category}/${item.code}`);
-        } catch (err) {
-            stats.errors.push(`${item.category}/${item.code}: ${err.message}`);
-            console.error(`ERROR: ${item.category}/${item.code} — ${err.message}`);
+    try {
+        await mongoose.connect(dbUrl, { serverSelectionTimeoutMS: 10000 });
+        const databaseName = mongoose.connection.name;
+        const connectedHost = mongoose.connection.host;
+        if (!databaseName || /prod/i.test(databaseName) || databaseName !== 'test') {
+            throw new Error(`Refusing unexpected database target (database=${databaseName || 'unknown'})`);
         }
-    }
+        if (/fitlyprocluster/i.test(connectedHost)) {
+            throw new Error('Refusing a Production MongoDB host');
+        }
 
-    const total = await HealthReferenceOption.countDocuments();
+        console.log(`Target: ${target}; database: ${databaseName}; host: ${connectedHost}`);
+        const stats = { created: 0, existing: 0, errors: [] };
 
-    console.log('\nSeed summary');
-    console.log(`  Created: ${stats.created}`);
-    console.log(`  Updated: ${stats.updated}`);
-    console.log(`  Errors: ${stats.errors.length}`);
-    console.log(`  Total catalog documents: ${total}`);
+        for (const item of HEALTH_REFERENCE_SEED_OPTIONS) {
+            try {
+                const outcome = await upsertOption(item);
+                stats[outcome] += 1;
+            } catch (err) {
+                stats.errors.push(`${item.category}/${item.code}: ${err.message}`);
+                console.error(`ERROR: ${item.category}/${item.code} — ${err.message}`);
+            }
+        }
 
-    await mongoose.disconnect();
+        const total = await HealthReferenceOption.countDocuments();
 
-    if (stats.errors.length) {
-        process.exit(1);
+        console.log('\nSeed summary');
+        console.log(`  Created: ${stats.created}`);
+        console.log(`  Existing unchanged: ${stats.existing}`);
+        console.log(`  Errors: ${stats.errors.length}`);
+        console.log(`  Total catalog documents: ${total}`);
+
+        if (stats.errors.length) process.exitCode = 1;
+    } finally {
+        if (mongoose.connection.readyState) await mongoose.disconnect();
     }
 };
 
