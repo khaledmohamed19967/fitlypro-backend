@@ -23,7 +23,11 @@ import {
     loadHealthOptionsMap,
     mapOrderedHealthOptions,
 } from '../health-reference/health-reference.helpers.js';
-import { paginateCollection } from '../../utils/pagination.js';
+import {
+    buildPaginationMeta,
+    paginateCollection,
+    resolvePagination,
+} from '../../utils/pagination.js';
 import { ApiError } from '../../utils/ApiError.js';
 import {
     buildPhoneInboxSearchClauses,
@@ -1192,12 +1196,95 @@ const listAwaitingForm = async (trainerId, query, now) => {
 };
 
 /**
+ * List all trainer workflow records from both source collections. Fetching the
+ * first `skip + limit` rows from each sorted source is sufficient to determine
+ * the requested page after merging, while keeping the combined total exact.
+ *
+ * @param {string} trainerId
+ * @param {{ search?: string, page?: number, limit?: number }} query
+ * @param {Date} now
+ */
+const listAllWorkflowRecords = async (trainerId, query, now) => {
+    const { page, limit, skip } = resolvePagination(query);
+    const candidateLimit = skip + limit;
+    const sort = { createdAt: -1, _id: -1 };
+    const trainerObjectId = new mongoose.Types.ObjectId(String(trainerId));
+    const requestFilter = buildListFilter(trainerId, { search: query.search });
+
+    const [requestCandidates, requestTotal, submittedInvitationIds] =
+        await Promise.all([
+            ClientRegistrationRequest.find(requestFilter)
+                .sort(sort)
+                .limit(candidateLimit)
+                .lean(),
+            ClientRegistrationRequest.countDocuments(requestFilter),
+            ClientRegistrationRequest.distinct('invitationId', {
+                trainerId: trainerObjectId,
+            }),
+        ]);
+
+    const invitationFilter = buildAwaitingFormFilter(
+        trainerObjectId,
+        now,
+        submittedInvitationIds,
+        query.search
+    );
+
+    const [invitationCandidates, invitationTotal] = await Promise.all([
+        ClientProspectInvitation.find(invitationFilter)
+            .sort(sort)
+            .limit(candidateLimit)
+            .lean(),
+        ClientProspectInvitation.countDocuments(invitationFilter),
+    ]);
+
+    const combined = [
+        ...requestCandidates.map((doc) => ({
+            recordType: REGISTRATION_LIST_RECORD_TYPE.REGISTRATION_REQUEST,
+            doc,
+        })),
+        ...invitationCandidates.map((doc) => ({
+            recordType: REGISTRATION_LIST_RECORD_TYPE.PROSPECT_INVITATION,
+            doc,
+        })),
+    ].sort((left, right) => {
+        const leftCreatedAt = new Date(left.doc.createdAt ?? 0).getTime();
+        const rightCreatedAt = new Date(right.doc.createdAt ?? 0).getTime();
+        if (leftCreatedAt !== rightCreatedAt) {
+            return rightCreatedAt - leftCreatedAt;
+        }
+        return String(right.doc._id).localeCompare(String(left.doc._id));
+    });
+
+    const pageRecords = combined.slice(skip, skip + limit);
+    const pageRequestDocs = pageRecords
+        .filter(
+            (record) =>
+                record.recordType === REGISTRATION_LIST_RECORD_TYPE.REGISTRATION_REQUEST
+        )
+        .map((record) => record.doc);
+    const invitationById = await loadInvitationsById(pageRequestDocs);
+    const total = requestTotal + invitationTotal;
+
+    return {
+        requests: pageRecords.map((record) =>
+            record.recordType === REGISTRATION_LIST_RECORD_TYPE.PROSPECT_INVITATION
+                ? mapAwaitingFormListItem(record.doc)
+                : mapListItem(record.doc, invitationById, now)
+        ),
+        pagination: buildPaginationMeta(page, limit, total),
+    };
+};
+
+/**
  * List registration requests for the authenticated trainer.
  *
  * Decision (Awaiting Form):
  * - Stats always include awaitingForm (prospect invitations).
  * - List filter `awaiting_form` returns prospect_invitation records only.
- * - Filters `all` / approved / pending_approval / rejected return registration_request
+ * - Filter `all` combines submitted registration requests and eligible
+ *   prospect invitations waiting for a form.
+ * - Filters approved / pending_approval / rejected return registration_request
  *   records only (legacy approvalStatus still supported).
  * - Password ClientInvitation records are never listed here.
  *
@@ -1226,6 +1313,20 @@ const list = async (trainerId, query = {}) => {
             workflowFilter,
             requests: awaiting.items,
             pagination: awaiting.pagination,
+        };
+    }
+
+    if (workflowFilter === REGISTRATION_WORKFLOW_FILTER.ALL) {
+        const [allRecords, stats] = await Promise.all([
+            listAllWorkflowRecords(trainerId, query, now),
+            statsPromise,
+        ]);
+
+        return {
+            stats,
+            workflowFilter,
+            requests: allRecords.requests,
+            pagination: allRecords.pagination,
         };
     }
 

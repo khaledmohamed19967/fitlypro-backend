@@ -198,16 +198,16 @@ async function main() {
         fail('Stats counts correct (approved/pending/awaiting/rejected)', JSON.stringify(s));
     }
 
-    if (listAll.pagination.total === 6 && listAll.requests.length === 2) {
-        pass('Pagination independent of stats (all requests total 6, page size 2)');
+    if (listAll.pagination.total === 8 && listAll.requests.length === 2) {
+        pass('All pagination counts six requests plus two waiting-form invitations');
     } else {
         fail(
-            'Pagination independent of stats (all requests total 6, page size 2)',
+            'All pagination counts six requests plus two waiting-form invitations',
             JSON.stringify(listAll.pagination)
         );
     }
 
-    if (listAll.stats.awaitingForm === 2 && listAll.pagination.total === 6) {
+    if (listAll.stats.awaitingForm === 2 && listAll.pagination.total === 8) {
         pass('Stats independent of page size');
     } else {
         fail('Stats independent of page size', '');
