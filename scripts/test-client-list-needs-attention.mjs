@@ -195,10 +195,13 @@ async function main() {
         }
 
         const futureRow = findClient(clients, clientFuture._id)
-        if (futureRow?.needsAttention === null) {
-            pass('Search: future endDate → needsAttention null')
+        if (
+            futureRow?.needsAttention?.kind === 'subscription_expiring_soon' &&
+            futureRow.needsAttention.suggestedAction === 'send_renewal_reminder'
+        ) {
+            pass('Search: future endDate → expiring soon reminder')
         } else {
-            fail('Search: future endDate → needsAttention null', JSON.stringify(futureRow))
+            fail('Search: future endDate → expiring soon reminder', JSON.stringify(futureRow))
         }
 
         const ongoingRow = findClient(clients, clientOngoing._id)

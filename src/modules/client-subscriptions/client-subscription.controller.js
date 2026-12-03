@@ -79,6 +79,28 @@ export const createClientSubscription = asyncHandler(async (req, res) => {
 });
 
 /**
+ * @desc    Update the package duration for an eligible active subscription
+ * @route   PATCH /api/v1/clients/:id/subscription
+ * @access  Private (Trainer / Admin)
+ */
+export const updateClientSubscription = asyncHandler(async (req, res) => {
+    const subscription = await clientSubscriptionService.updateSubscription({
+        trainerId: req.user.id,
+        actorId: req.user.id,
+        clientId: req.params.id,
+        packageDuration: req.body.packageDuration,
+    });
+
+    res.status(200).json(
+        new ApiResponse(
+            200,
+            { subscription },
+            'Subscription updated successfully'
+        )
+    );
+});
+
+/**
  * @desc    Cancel current subscription (or complete if already date-expired)
  * @route   POST /api/v1/clients/:id/subscription/cancel
  * @access  Private (Trainer / Admin)

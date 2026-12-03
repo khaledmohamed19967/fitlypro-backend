@@ -1,4 +1,6 @@
+import mongoose from 'mongoose';
 import ClientSubscription from './client-subscription.model.js';
+import ClientSubscriptionAudit from './client-subscription-audit.model.js';
 import { PACKAGE_DURATION_VALUES } from './client-subscription.constants.js';
 import {
     buildSubscriptionEndDate,
@@ -7,6 +9,7 @@ import {
     mapClientSubscriptionToPublic,
     syncUserPackageSnapshotFromSubscription,
     throwIfDuplicateActiveSubscription,
+    utcCalendarDayMs,
     utcMidnightToday,
 } from './client-subscription.helpers.js';
 import {
@@ -14,6 +17,12 @@ import {
     loadClientForCoachMutation,
 } from '../clients/client.access.js';
 import { ApiError } from '../../utils/ApiError.js';
+import {
+    captureSubscriptionUpdateState,
+    matchesSubscriptionUpdateState,
+    resolveSubscriptionUpdateEligibility,
+    SUBSCRIPTION_UPDATE_ERROR_CODES,
+} from './client-subscription-update.helpers.js';
 
 const ACTIVE_CONFLICT = () =>
     new ApiError(409, 'Client already has an active subscription', [
@@ -106,6 +115,244 @@ const createSubscription = async ({ trainerId, clientId, packageDuration }) => {
     }
 
     return mapClientSubscriptionToPublic(created);
+};
+
+const UPDATE_ERROR_DETAILS = Object.freeze({
+    [SUBSCRIPTION_UPDATE_ERROR_CODES.NOT_FOUND]: {
+        status: 404,
+        message: 'Subscription not found',
+    },
+    [SUBSCRIPTION_UPDATE_ERROR_CODES.NOT_EDITABLE_YET]: {
+        status: 409,
+        message: 'Subscription can only be updated during its final 7 days',
+    },
+    [SUBSCRIPTION_UPDATE_ERROR_CODES.ALREADY_EXPIRED]: {
+        status: 409,
+        message: 'Subscription has already expired',
+    },
+    [SUBSCRIPTION_UPDATE_ERROR_CODES.COMPLETED]: {
+        status: 409,
+        message: 'Completed subscriptions cannot be updated',
+    },
+    [SUBSCRIPTION_UPDATE_ERROR_CODES.CANCELLED]: {
+        status: 409,
+        message: 'Cancelled subscriptions cannot be updated',
+    },
+    [SUBSCRIPTION_UPDATE_ERROR_CODES.ONGOING_NOT_ELIGIBLE]: {
+        status: 409,
+        message: 'Ongoing subscriptions are not eligible for package updates',
+    },
+    [SUBSCRIPTION_UPDATE_ERROR_CODES.CLIENT_NOT_OWNED]: {
+        status: 403,
+        message: 'You do not have access to this client',
+    },
+    [SUBSCRIPTION_UPDATE_ERROR_CODES.UPDATE_CONFLICT]: {
+        status: 409,
+        message: 'Subscription changed during the update; reload and try again',
+    },
+});
+
+const subscriptionUpdateError = (code, daysUntilEnd) => {
+    const detail = UPDATE_ERROR_DETAILS[code];
+    return new ApiError(detail.status, detail.message, [
+        {
+            field: code === SUBSCRIPTION_UPDATE_ERROR_CODES.CLIENT_NOT_OWNED ? 'clientId' : 'subscription',
+            message: detail.message,
+            code,
+            ...(Number.isFinite(daysUntilEnd) ? { daysUntilEnd } : {}),
+        },
+    ]);
+};
+
+const assertTransactionSupport = () => {
+    let topologyType;
+    try {
+        topologyType =
+            mongoose.connection.getClient()?.topology?.description?.type;
+    } catch {
+        topologyType = null;
+    }
+    if (!['ReplicaSetWithPrimary', 'Sharded'].includes(topologyType)) {
+        throw new ApiError(
+            503,
+            'Subscription updates are unavailable on this MongoDB topology',
+            [
+                {
+                    field: 'subscription',
+                    message: 'Atomic subscription updates require MongoDB transactions',
+                    code: SUBSCRIPTION_UPDATE_ERROR_CODES.TRANSACTION_UNAVAILABLE,
+                },
+            ]
+        );
+    }
+};
+
+/**
+ * Update the current active subscription in place. Subscription, audit, and
+ * legacy snapshot writes share one MongoDB transaction; the compare-and-swap
+ * filter prevents a concurrent update from overwriting a newer value.
+ */
+const updateSubscription = async ({
+    trainerId,
+    clientId,
+    actorId = trainerId,
+    packageDuration,
+    now = new Date(),
+}) => {
+    if (!PACKAGE_DURATION_VALUES.includes(packageDuration)) {
+        throw new ApiError(400, 'Invalid package duration', [
+            {
+                field: 'packageDuration',
+                message: `Package duration must be one of: ${PACKAGE_DURATION_VALUES.join(', ')}`,
+                code: SUBSCRIPTION_UPDATE_ERROR_CODES.INVALID_DURATION,
+            },
+        ]);
+    }
+
+    assertTransactionSupport();
+    let session;
+    let updated;
+    // withTransaction may retry its callback. Retain the first observed state
+    // so a stale concurrent request cannot turn into a fresh update on retry.
+    let expectedSubscriptionState;
+
+    try {
+        session = await mongoose.startSession();
+        await session.withTransaction(async () => {
+            updated = null;
+            await loadClientForCoachMutation(clientId, trainerId, {
+                session,
+                ownershipErrorCode: SUBSCRIPTION_UPDATE_ERROR_CODES.CLIENT_NOT_OWNED,
+            });
+
+            let current = await ClientSubscription.findOne({
+                trainerId,
+                clientId,
+                status: 'active',
+            }).session(session);
+
+            if (!current) {
+                const latest = await ClientSubscription.findOne({
+                    trainerId,
+                    clientId,
+                })
+                    .sort({ startDate: -1, createdAt: -1 })
+                    .session(session);
+                const code =
+                    latest?.status === 'completed'
+                        ? SUBSCRIPTION_UPDATE_ERROR_CODES.COMPLETED
+                        : latest?.status === 'cancelled'
+                          ? SUBSCRIPTION_UPDATE_ERROR_CODES.CANCELLED
+                          : SUBSCRIPTION_UPDATE_ERROR_CODES.NOT_FOUND;
+                throw subscriptionUpdateError(code);
+            }
+
+            if (!expectedSubscriptionState) {
+                expectedSubscriptionState = captureSubscriptionUpdateState(current);
+            } else if (
+                !matchesSubscriptionUpdateState(current, expectedSubscriptionState)
+            ) {
+                throw subscriptionUpdateError(
+                    SUBSCRIPTION_UPDATE_ERROR_CODES.UPDATE_CONFLICT
+                );
+            }
+
+            const eligibility = resolveSubscriptionUpdateEligibility(current, now);
+            if (!eligibility.eligible) {
+                throw subscriptionUpdateError(
+                    eligibility.code,
+                    eligibility.daysUntilEnd
+                );
+            }
+
+            const previousPackageDuration = current.packageDuration;
+            const previousEndDate = current.endDate ?? null;
+            const startDate = current.startDate;
+            const endDate = buildSubscriptionEndDate({
+                packageDuration,
+                startDate,
+            });
+
+            // A shorter corrected duration may produce an end date that is
+            // already past. Compare UTC calendar days, matching expiry rules,
+            // and reject before mutating the subscription, audit, or snapshot.
+            if (
+                endDate != null &&
+                utcCalendarDayMs(endDate) < utcCalendarDayMs(now)
+            ) {
+                throw new ApiError(409, 'Updated subscription end date is in the past', [
+                    {
+                        field: 'packageDuration',
+                        message: 'The selected duration would end before today',
+                        code: SUBSCRIPTION_UPDATE_ERROR_CODES.END_DATE_IN_PAST,
+                    },
+                ]);
+            }
+
+            const compareAndSwap = {
+                _id: current._id,
+                trainerId,
+                clientId,
+                status: 'active',
+                packageDuration: previousPackageDuration,
+                startDate,
+                endDate: previousEndDate,
+            };
+            if (current.__v != null) {
+                compareAndSwap.__v = current.__v;
+            }
+
+            updated = await ClientSubscription.findOneAndUpdate(
+                compareAndSwap,
+                {
+                    $set: { packageDuration, endDate },
+                    $inc: { __v: 1 },
+                },
+                { returnDocument: 'after', runValidators: true, session }
+            );
+
+            if (!updated) {
+                throw subscriptionUpdateError(
+                    SUBSCRIPTION_UPDATE_ERROR_CODES.UPDATE_CONFLICT
+                );
+            }
+
+            await ClientSubscriptionAudit.create(
+                [
+                    {
+                        subscriptionId: current._id,
+                        trainerId,
+                        clientId,
+                        previousPackageDuration,
+                        newPackageDuration: packageDuration,
+                        previousEndDate,
+                        newEndDate: endDate,
+                        actorId,
+                        modifiedAt: now,
+                    },
+                ],
+                { session }
+            );
+
+            await syncUserPackageSnapshotFromSubscription(clientId, updated, {
+                session,
+            });
+        });
+    } catch (error) {
+        if (error instanceof ApiError) {
+            throw error;
+        }
+        // Do not expose MongoDB or transaction internals in the API response.
+        throw new ApiError(500, 'Failed to update subscription');
+    } finally {
+        try {
+            await session?.endSession();
+        } catch {
+            // Do not replace the API result with driver cleanup details.
+        }
+    }
+
+    return mapClientSubscriptionToPublic(updated);
 };
 
 /**
@@ -202,6 +449,7 @@ const cancelSubscription = async ({ trainerId, clientId }) => {
 
 export default {
     createSubscription,
+    updateSubscription,
     getCurrentSubscription,
     getSubscriptionHistory,
     cancelSubscription,
