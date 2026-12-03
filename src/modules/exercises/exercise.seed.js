@@ -15,8 +15,8 @@ import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import mongoose from 'mongoose';
 
-import '../../config/index.js';
 import Exercise from './exercise.model.js';
+import { connectTestingTarget } from './import/connectTestingTarget.js';
 import {
     MUSCLES,
     EQUIPMENT,
@@ -182,19 +182,13 @@ const applySeedFields = (doc, seedDoc) => {
     }
 };
 
-const seedExercises = async () => {
+const seedExercises = async ({ target } = {}) => {
     console.log('Exercise seed started...\n');
 
     const raw = JSON.parse(readFileSync(SEED_PATH, 'utf8'));
     validateSeedDataset(raw);
 
-    const uri = process.env.APP_DB_URL;
-    if (!uri) {
-        throw new Error('APP_DB_URL is not set');
-    }
-
-    await mongoose.connect(uri);
-    console.log(`Connected to MongoDB: ${mongoose.connection.host}\n`);
+    await connectTestingTarget(target);
 
     const stats = {
         created: 0,
@@ -277,7 +271,10 @@ const seedExercises = async () => {
     return stats;
 };
 
-seedExercises()
+const targetIndex = process.argv.indexOf('--target');
+const target = targetIndex >= 0 ? process.argv[targetIndex + 1] : null;
+
+seedExercises({ target })
     .then((stats) => {
         process.exit(stats.failed > 0 ? 1 : 0);
     })

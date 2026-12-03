@@ -15,8 +15,8 @@ import { dirname, isAbsolute, join, resolve } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import mongoose from 'mongoose';
 
-import config from '../../config/index.js';
 import Exercise from './exercise.model.js';
+import { connectTestingTarget } from './import/connectTestingTarget.js';
 import {
     EXTERNAL_PROVIDER,
     REJECTION,
@@ -57,6 +57,7 @@ const parseArgs = (argv) => {
     const args = argv.slice(2);
     let dryRun = false;
     let pathArg = null;
+    let target = null;
 
     for (let i = 0; i < args.length; i += 1) {
         const a = args[i];
@@ -66,10 +67,15 @@ const parseArgs = (argv) => {
             i += 1;
         } else if (a.startsWith('--path=')) {
             pathArg = a.slice('--path='.length);
+        } else if (a === '--target' && args[i + 1]) {
+            target = args[i + 1];
+            i += 1;
+        } else if (a.startsWith('--target=')) {
+            target = a.slice('--target='.length);
         }
     }
 
-    return { dryRun, pathArg };
+    return { dryRun, pathArg, target };
 };
 
 export const resolveDatasetPath = ({ pathArg } = {}) => {
@@ -285,7 +291,7 @@ const persistBatch = async (items, dryRun) => {
     return results;
 };
 
-export const runImport = async ({ dryRun = false, datasetPath } = {}) => {
+export const runImport = async ({ dryRun = false, datasetPath, target } = {}) => {
     const path = datasetPath || resolveDatasetPath();
     console.log(dryRun ? 'Exercise import DRY RUN started...\n' : 'Exercise import started...\n');
     console.log(`Dataset: ${path}`);
@@ -294,13 +300,7 @@ export const runImport = async ({ dryRun = false, datasetPath } = {}) => {
     const stats = createEmptyStats();
     stats.sourceRecords = sourceRecords.length;
 
-    const uri = config.database.url || process.env.APP_DB_URL;
-    if (!uri) {
-        throw new Error('APP_DB_URL is not set');
-    }
-
-    await mongoose.connect(uri);
-    console.log(`Connected to MongoDB: ${mongoose.connection.host}`);
+    await connectTestingTarget(target);
     console.log(dryRun ? 'Mode: dry-run (no writes)\n' : 'Mode: import (writes enabled)\n');
 
     const { reservedSystemSlugs, existingByExternalId, trainerCount } =
@@ -486,10 +486,10 @@ const isMain =
     import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
 
 if (isMain) {
-    const { dryRun, pathArg } = parseArgs(process.argv);
+    const { dryRun, pathArg, target } = parseArgs(process.argv);
     const datasetPath = resolveDatasetPath({ pathArg });
 
-    runImport({ dryRun, datasetPath })
+    runImport({ dryRun, datasetPath, target })
         .then(() => {
             process.exit(0);
         })

@@ -17,13 +17,19 @@
 
 Override path with `FREE_EXERCISE_DB_PATH` or `--path`.
 
+The seed and importer require an explicit `--target testing`. They read the
+Testing database URL from `.env`, require the resolved database name `test`,
+and refuse a Production-like or Production-shared host. Neither script runs at
+application startup.
+
 ---
 
 ## Commands
 
 ```text
-pnpm run import:exercises -- --dry-run
-pnpm run import:exercises
+pnpm run seed:exercises -- --target testing
+pnpm run import:exercises -- --target testing --dry-run
+pnpm run import:exercises -- --target testing
 ```
 
 ---

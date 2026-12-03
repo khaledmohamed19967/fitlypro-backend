@@ -4,6 +4,9 @@
   "description": "Fitly Pro Backend API",
   "main": "src/server.js",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "nodemon src/server.js",
     "start": "node src/server.js",
@@ -27,6 +30,8 @@
     "test:phone-stale-metadata": "node scripts/test-phone-stale-metadata.mjs",
     "test": "echo \"Error: no test specified\" && exit 1",
     "test:client-profile-update": "node scripts/test-client-profile-update.mjs",
+    "test:client-prospect-invitation-phone": "node scripts/test-client-prospect-invitation-phone.mjs",
+    "test:registration-request-unified-list": "node scripts/test-registration-request-unified-list.mjs",
     "pdf-studio": "node scripts/pdf-studio.mjs",
     "test:pdf-studio": "node scripts/test-pdf-studio.mjs",
     "test:pdf-renderer": "node scripts/test-pdf-renderer-runtime.mjs",
@@ -47,6 +52,7 @@
     "cors": "^2.8.5",
     "dotenv": "^17.2.3",
     "express": "^5.2.1",
+    "firebase-admin": "^14.5.1",
     "helmet": "^7.2.0",
     "joi": "^17.13.3",
     "jsonwebtoken": "^9.0.3",

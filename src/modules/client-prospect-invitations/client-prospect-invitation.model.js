@@ -21,12 +21,11 @@ const clientProspectInvitationSchema = new mongoose.Schema(
             maxlength: [100, 'Client name cannot exceed 100 characters'],
         },
         /**
-         * Required phone: legacy digits-only OR structured E.164 (`+…`).
+         * Optional phone: legacy digits-only OR structured E.164 (`+…`).
          * phoneCountryIso / phoneCountryCode set only for structured writes.
          */
         phone: {
             type: String,
-            required: [true, 'Phone number is required'],
             trim: true,
             validate: {
                 validator(value) {

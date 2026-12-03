@@ -29,7 +29,7 @@ const isValidObjectId = (id) =>
  * Does not create a User or ClientRegistrationRequest.
  * Phone is expected pre-normalized by Joi (`applyPhoneContractToValue`).
  *
- * @param {{ clientName: string, phone: string, phoneCountryIso?: string, phoneCountryCode?: string }} payload
+ * @param {{ clientName: string, phone?: string, phoneCountryIso?: string, phoneCountryCode?: string }} payload
  * @param {string} trainerId
  */
 const createProspectInvitation = async (payload, trainerId) => {
@@ -48,7 +48,9 @@ const createProspectInvitation = async (payload, trainerId) => {
         payload.phoneCountryIso != null &&
         String(payload.phoneCountryIso).trim() !== '';
 
-    let phoneFields;
+    let phoneFields = {};
+    const phoneProvided =
+        payload.phone != null && String(payload.phone).trim() !== '';
     if (hasIso) {
         const normalized = assertNormalizedPhone(
             {
@@ -59,6 +61,16 @@ const createProspectInvitation = async (payload, trainerId) => {
             { required: true }
         );
         phoneFields = pickPersistedPhoneFields(normalized);
+    } else if (!phoneProvided) {
+        if (
+            payload.phoneCountryCode != null &&
+            String(payload.phoneCountryCode).trim()
+        ) {
+            throw new ApiError(
+                400,
+                'Phone number is required when phone country fields are provided'
+            );
+        }
     } else if (isStoredPhoneValue(payload.phone)) {
         phoneFields = pickPersistedPhoneFields({ phone: payload.phone });
     } else if (
@@ -73,24 +85,26 @@ const createProspectInvitation = async (payload, trainerId) => {
     }
 
     const phone = phoneFields.phone;
-    if (!phone || !isStoredPhoneValue(phone)) {
+    if (phone && !isStoredPhoneValue(phone)) {
         throw new ApiError(400, 'Please provide a valid phone number');
     }
 
     // Exact phone match only (E.164 or legacy digits). No cross-format national-digit matching.
-    await ClientProspectInvitation.updateMany(
-        {
-            trainerId,
-            phone,
-            status: CLIENT_PROSPECT_INVITATION_STATUS.PENDING,
-        },
-        {
-            $set: {
-                status: CLIENT_PROSPECT_INVITATION_STATUS.REVOKED,
-                revokedAt: new Date(),
+    if (phone) {
+        await ClientProspectInvitation.updateMany(
+            {
+                trainerId,
+                phone,
+                status: CLIENT_PROSPECT_INVITATION_STATUS.PENDING,
             },
-        }
-    );
+            {
+                $set: {
+                    status: CLIENT_PROSPECT_INVITATION_STATUS.REVOKED,
+                    revokedAt: new Date(),
+                },
+            },
+        );
+    }
 
     const rawToken = generateInvitationToken();
     const tokenHash = hashInvitationToken(rawToken);
@@ -99,7 +113,7 @@ const createProspectInvitation = async (payload, trainerId) => {
     const invitation = await ClientProspectInvitation.create({
         trainerId,
         clientName,
-        phone,
+        ...(phone ? { phone } : {}),
         phoneCountryIso: phoneFields.phoneCountryIso ?? null,
         phoneCountryCode: phoneFields.phoneCountryCode ?? null,
         tokenHash,

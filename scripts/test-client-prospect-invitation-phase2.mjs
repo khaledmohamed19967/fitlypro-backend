@@ -386,6 +386,7 @@ async function main() {
     for (const doc of concurrentRequests) {
         createdRequestIds.push(doc._id);
     }
+
     if (
         successes.length === 1 &&
         failures.length === concurrentResults.length - 1 &&
@@ -396,6 +397,36 @@ async function main() {
         fail(
             '11. Concurrent',
             `successes=${successes.length} failures=${failures.length} docs=${concurrentRequests.length}`
+        );
+    }
+
+    // 14. Invitation can be created and registration completed without phone.
+    const noPhoneInvite = await createInvite(
+        trainerToken,
+        'No Phone Client',
+        undefined
+    );
+    createdInviteIds.push(noPhoneInvite.invitationId);
+    const noPhoneReg = await request(
+        'POST',
+        `/client-prospect-invitations/${noPhoneInvite.rawToken}/register`,
+        { body: baseRegistration(`${suffix}-no-phone`, { phone: '' }) }
+    );
+    const noPhoneRequest = await ClientRegistrationRequest.findById(
+        noPhoneReg.json?.data?.registrationRequestId
+    );
+    if (
+        noPhoneInvite.status === 201 &&
+        noPhoneReg.status === 201 &&
+        noPhoneRequest &&
+        noPhoneRequest.phone == null
+    ) {
+        pass('14. Invitation and registration work without phone');
+        createdRequestIds.push(noPhoneRequest._id);
+    } else {
+        fail(
+            '14. No-phone flow',
+            `invite=${noPhoneInvite.status} register=${noPhoneReg.status} phone=${noPhoneRequest?.phone}`
         );
     }
 
