@@ -109,6 +109,14 @@ const config = {
             : 'support@fitlyflow.com',
     },
 
+    firebase: {
+        projectId: process.env.FIREBASE_PROJECT_ID?.trim() || null,
+        clientEmail: process.env.FIREBASE_CLIENT_EMAIL?.trim() || null,
+        privateKey: process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n') || null,
+        serviceAccountJson: process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() || null,
+        deviceTokenEncryptionKey: process.env.FCM_TOKEN_ENCRYPTION_KEY?.trim() || null,
+    },
+
     contact: {
         ipHashSalt:
             process.env.CONTACT_IP_HASH_SALT ||
