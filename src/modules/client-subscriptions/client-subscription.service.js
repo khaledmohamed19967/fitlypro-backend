@@ -122,9 +122,13 @@ const UPDATE_ERROR_DETAILS = Object.freeze({
         status: 404,
         message: 'Subscription not found',
     },
-    [SUBSCRIPTION_UPDATE_ERROR_CODES.NOT_EDITABLE_YET]: {
+    [SUBSCRIPTION_UPDATE_ERROR_CODES.EDIT_WINDOW_EXPIRED]: {
         status: 409,
-        message: 'Subscription can only be updated during its final 7 days',
+        message: 'The subscription edit window has expired',
+    },
+    [SUBSCRIPTION_UPDATE_ERROR_CODES.INVALID_START_DATE]: {
+        status: 409,
+        message: 'Subscription start date is invalid',
     },
     [SUBSCRIPTION_UPDATE_ERROR_CODES.ALREADY_EXPIRED]: {
         status: 409,

@@ -1,10 +1,15 @@
-import { resolveSubscriptionDaysUntilEnd } from '../clients/client.subscription-attention.js';
+import {
+    resolveSubscriptionDaysUntilEnd,
+    utcCalendarDayMs,
+} from '../clients/client.subscription-attention.js';
 
-export const SUBSCRIPTION_UPDATE_WINDOW_DAYS = 7;
+// Seven calendar dates, counting the start date: offsets 0 through 6.
+export const SUBSCRIPTION_EDIT_WINDOW_DAYS = 7;
 
 export const SUBSCRIPTION_UPDATE_ERROR_CODES = Object.freeze({
     NOT_FOUND: 'SUBSCRIPTION_NOT_FOUND',
-    NOT_EDITABLE_YET: 'SUBSCRIPTION_NOT_EDITABLE_YET',
+    EDIT_WINDOW_EXPIRED: 'SUBSCRIPTION_EDIT_WINDOW_EXPIRED',
+    INVALID_START_DATE: 'SUBSCRIPTION_START_DATE_INVALID',
     ALREADY_EXPIRED: 'SUBSCRIPTION_ALREADY_EXPIRED',
     END_DATE_IN_PAST: 'SUBSCRIPTION_END_DATE_IN_PAST',
     COMPLETED: 'SUBSCRIPTION_COMPLETED',
@@ -41,9 +46,8 @@ export const matchesSubscriptionUpdateState = (subscription, expected) => {
 };
 
 /**
- * Update eligibility uses the same UTC calendar-day resolver as expiry
- * classification. An ongoing record has no finite expiry day and is excluded
- * from this update window.
+ * Edit eligibility is an early correction window based on startDate's UTC
+ * calendar day. Expiry validation remains delegated to the existing resolver.
  */
 export const resolveSubscriptionUpdateEligibility = (
     subscription,
@@ -69,6 +73,18 @@ export const resolveSubscriptionUpdateEligibility = (
         };
     }
 
+    const startDay =
+        subscription.startDate == null || subscription.startDate === ''
+            ? null
+            : utcCalendarDayMs(subscription.startDate);
+    const today = utcCalendarDayMs(now);
+    if (startDay == null || today == null) {
+        return {
+            eligible: false,
+            code: SUBSCRIPTION_UPDATE_ERROR_CODES.INVALID_START_DATE,
+        };
+    }
+
     const resolved = resolveSubscriptionDaysUntilEnd(
         {
             startDate: subscription.startDate,
@@ -88,17 +104,18 @@ export const resolveSubscriptionUpdateEligibility = (
             daysUntilEnd: resolved.daysUntilEnd,
         };
     }
-    if (resolved.daysUntilEnd > SUBSCRIPTION_UPDATE_WINDOW_DAYS) {
+    const daysSinceStart = Math.round((today - startDay) / 86_400_000);
+    if (daysSinceStart < 0 || daysSinceStart >= SUBSCRIPTION_EDIT_WINDOW_DAYS) {
         return {
             eligible: false,
-            code: SUBSCRIPTION_UPDATE_ERROR_CODES.NOT_EDITABLE_YET,
-            daysUntilEnd: resolved.daysUntilEnd,
+            code: SUBSCRIPTION_UPDATE_ERROR_CODES.EDIT_WINDOW_EXPIRED,
+            daysSinceStart,
         };
     }
 
     return {
         eligible: true,
-        daysUntilEnd: resolved.daysUntilEnd,
+        daysSinceStart,
         effectiveEnd: resolved.effectiveEnd,
     };
 };

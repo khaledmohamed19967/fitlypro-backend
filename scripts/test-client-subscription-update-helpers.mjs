@@ -8,19 +8,16 @@ import {
 import { buildSubscriptionEndDate } from '../src/modules/client-subscriptions/client-subscription.helpers.js';
 import { validateUpdateSubscription } from '../src/modules/client-subscriptions/client-subscription.validator.js';
 
-const NOW = new Date('2026-12-03T23:59:59.999Z');
-const endingIn = (offsetDays, overrides = {}) => {
-    const endDay = new Date(
-        Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth(), NOW.getUTCDate() + offsetDays)
-    );
-    const startDate = new Date(
-        Date.UTC(endDay.getUTCFullYear(), endDay.getUTCMonth() - 1, endDay.getUTCDate())
-    );
+const NOW = new Date('2026-12-10T23:59:59.999Z');
+const startedDaysAgo = (daysAgo, overrides = {}) => {
+    const startDate = new Date(Date.UTC(
+        NOW.getUTCFullYear(), NOW.getUTCMonth(), NOW.getUTCDate() - daysAgo
+    ));
     return {
         status: 'active',
         packageDuration: '1_month',
         startDate,
-        endDate: endDay,
+        endDate: buildSubscriptionEndDate({ packageDuration: '1_month', startDate }),
         ...overrides,
     };
 };
@@ -32,7 +29,55 @@ const expectCode = (name, subscription, code) => {
     console.log(`PASS: ${name}`);
 };
 
-expectCode('more than 7 UTC days is not editable', endingIn(8), CODES.NOT_EDITABLE_YET);
+const startToday = resolveSubscriptionUpdateEligibility(startedDaysAgo(0), NOW);
+assert.equal(startToday.eligible, true, 'start date today is eligible');
+assert.equal(startToday.daysSinceStart, 0);
+console.log('PASS: start date today is eligible');
+
+for (const days of [6]) {
+    const result = resolveSubscriptionUpdateEligibility(startedDaysAgo(days), NOW);
+    assert.equal(result.eligible, true);
+    assert.equal(result.daysSinceStart, days);
+    console.log(`PASS: start date ${days} days ago is eligible`);
+}
+
+expectCode(
+    'start date seven calendar days ago is outside the first seven dates',
+    startedDaysAgo(7),
+    CODES.EDIT_WINDOW_EXPIRED
+);
+const seventhCalendarDate = resolveSubscriptionUpdateEligibility(
+    startedDaysAgo(6),
+    new Date('2026-12-09T23:59:59.999Z')
+);
+assert.equal(seventhCalendarDate.eligible, true);
+console.log('PASS: Dec 3 through Dec 9 are seven eligible calendar dates');
+expectCode(
+    'start date eight days ago is outside the edit window',
+    startedDaysAgo(8),
+    CODES.EDIT_WINDOW_EXPIRED
+);
+expectCode(
+    'future start date is not eligible',
+    startedDaysAgo(-1),
+    CODES.EDIT_WINDOW_EXPIRED
+);
+expectCode(
+    'missing start date is rejected safely',
+    startedDaysAgo(0, { startDate: null }),
+    CODES.INVALID_START_DATE
+);
+expectCode(
+    'invalid start date is rejected safely',
+    startedDaysAgo(0, { startDate: 'not-a-date' }),
+    CODES.INVALID_START_DATE
+);
+const createdAtDoesNotControlEligibility = resolveSubscriptionUpdateEligibility(
+    startedDaysAgo(6, { createdAt: new Date('2020-01-01T00:00:00Z') }),
+    NOW
+);
+assert.equal(createdAtDoesNotControlEligibility.eligible, true);
+console.log('PASS: startDate controls eligibility instead of createdAt');
 
 const concurrencyState = {
     _id: 'subscription-1',
@@ -50,21 +95,19 @@ assert.equal(matchesSubscriptionUpdateState({
 }, capturedState), false);
 console.log('PASS: concurrent transaction retry detects subscription state changes');
 
-for (const days of [7, 1, 0]) {
-    const result = resolveSubscriptionUpdateEligibility(endingIn(days), NOW);
-    assert.equal(result.eligible, true);
-    assert.equal(result.daysUntilEnd, days);
-    console.log(`PASS: ${days} day${days === 1 ? '' : 's'} remaining is editable`);
-}
-expectCode('expired yesterday is rejected', endingIn(-1), CODES.ALREADY_EXPIRED);
+expectCode(
+    'already expired subscription is rejected',
+    startedDaysAgo(39),
+    CODES.ALREADY_EXPIRED
+);
 expectCode(
     'completed subscription is rejected',
-    endingIn(0, { status: 'completed' }),
+    startedDaysAgo(0, { status: 'completed' }),
     CODES.COMPLETED
 );
 expectCode(
     'cancelled subscription is rejected',
-    endingIn(0, { status: 'cancelled' }),
+    startedDaysAgo(0, { status: 'cancelled' }),
     CODES.CANCELLED
 );
 expectCode(

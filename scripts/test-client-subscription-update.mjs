@@ -13,6 +13,7 @@ import User from '../src/modules/users/user.model.js';
 import ClientSubscription from '../src/modules/client-subscriptions/client-subscription.model.js';
 import ClientSubscriptionAudit from '../src/modules/client-subscriptions/client-subscription-audit.model.js';
 import clientSubscriptionService from '../src/modules/client-subscriptions/client-subscription.service.js';
+import { buildSubscriptionEndDate } from '../src/modules/client-subscriptions/client-subscription.helpers.js';
 import { ApiError } from '../src/utils/ApiError.js';
 
 const TESTING_HOST = 'fitlyflow-testing.skptcvb.mongodb.net';
@@ -46,24 +47,6 @@ const assertCode = async (name, fn, code, statusCode) => {
     }, name);
 };
 
-const makeEndDate = (now, offsetDays) =>
-    new Date(
-        Date.UTC(
-            now.getUTCFullYear(),
-            now.getUTCMonth(),
-            now.getUTCDate() + offsetDays
-        )
-    );
-
-const makeStartDateForOneMonthEnd = (endDate) =>
-    new Date(
-        Date.UTC(
-            endDate.getUTCFullYear(),
-            endDate.getUTCMonth() - 1,
-            endDate.getUTCDate()
-        )
-    );
-
 const createUser = async (role, ownerId = undefined) => {
     const user = await User.create({
         firstName: 'Subscription',
@@ -80,13 +63,17 @@ const createUser = async (role, ownerId = undefined) => {
 const createSubscription = async (trainerId, clientId, {
     status = 'active',
     packageDuration = '1_month',
-    endOffset = 0,
+    startOffsetDays = 6,
     now = FIXED_NOW,
 } = {}) => {
-    const endDate = packageDuration === 'ongoing' ? null : makeEndDate(now, endOffset);
     const startDate = packageDuration === 'ongoing'
         ? new Date('2026-01-03T00:00:00.000Z')
-        : makeStartDateForOneMonthEnd(endDate);
+        : new Date(Date.UTC(
+            now.getUTCFullYear(),
+            now.getUTCMonth(),
+            now.getUTCDate() - startOffsetDays
+        ));
+    const endDate = buildSubscriptionEndDate({ packageDuration, startDate });
     const subscription = await ClientSubscription.create({
         trainerId,
         clientId,
@@ -153,13 +140,13 @@ async function main() {
     const trainerB = await createUser('trainer');
 
     const onTimeClient = await createUser('client', trainerA._id);
-    const originalStart = new Date('2026-11-03T13:45:12.345Z');
+    const originalStart = new Date('2026-11-27T13:45:12.345Z');
     const initial = await ClientSubscription.create({
         trainerId: trainerA._id,
         clientId: onTimeClient._id,
         packageDuration: '1_month',
         startDate: originalStart,
-        endDate: new Date('2026-12-03T13:45:12.345Z'),
+        endDate: new Date('2026-12-27T13:45:12.345Z'),
         status: 'active',
     });
     createdSubscriptionIds.push(initial._id);
@@ -175,7 +162,7 @@ async function main() {
         );
         assert.equal(updated.id, String(initial._id));
         assert.equal(updated.startDate, originalStart.toISOString());
-        assert.equal(updated.endDate, '2027-02-03T13:45:12.345Z');
+        assert.equal(updated.endDate, '2027-02-27T13:45:12.345Z');
         assert.equal(updated.packageDuration, '3_months');
         assert.equal(await ClientSubscription.countDocuments({ clientId: onTimeClient._id }), 1);
 
@@ -197,13 +184,13 @@ async function main() {
     })());
 
     const todayEndClient = await createUser('client', trainerA._id);
-    const todayStart = new Date('2026-11-03T13:45:12.345Z');
+    const todayStart = new Date('2026-11-27T13:45:12.345Z');
     const todayEndSubscription = await ClientSubscription.create({
         trainerId: trainerA._id,
         clientId: todayEndClient._id,
         packageDuration: '1_month',
         startDate: todayStart,
-        endDate: new Date('2026-12-03T13:45:12.345Z'),
+        endDate: new Date('2026-12-27T13:45:12.345Z'),
         status: 'active',
     });
     createdSubscriptionIds.push(todayEndSubscription._id);
@@ -212,7 +199,7 @@ async function main() {
         endDate: todayEndSubscription.endDate,
         packageDuration: '1_month',
     } });
-    await check('calculated end date equal to today is allowed', (async () => {
+    await check('sixth UTC calendar day from start remains editable', (async () => {
         const updated = await clientSubscriptionService.updateSubscription(
             updateParams(trainerA._id, todayEndClient._id, '1_month')
         );
@@ -224,33 +211,33 @@ async function main() {
         );
     })());
 
-    const pastEndClient = await createUser('client', trainerA._id);
+    const pastWindowClient = await createUser('client', trainerA._id);
     const pastStart = new Date('2025-12-03T13:45:12.345Z');
     const pastEndSubscription = await ClientSubscription.create({
         trainerId: trainerA._id,
-        clientId: pastEndClient._id,
+        clientId: pastWindowClient._id,
         packageDuration: '12_months',
         startDate: pastStart,
         endDate: new Date('2026-12-03T13:45:12.345Z'),
         status: 'active',
     });
     createdSubscriptionIds.push(pastEndSubscription._id);
-    await User.updateOne({ _id: pastEndClient._id }, { $set: {
+    await User.updateOne({ _id: pastWindowClient._id }, { $set: {
         startDate: pastStart,
         endDate: pastEndSubscription.endDate,
         packageDuration: '12_months',
     } });
-    await check('calculated end date before today is rejected without writes', (async () => {
+    await check('subscription outside the start-date window is rejected without writes', (async () => {
         const beforeSub = await ClientSubscription.findById(pastEndSubscription._id).lean();
-        const beforeClient = await User.findById(pastEndClient._id)
+        const beforeClient = await User.findById(pastWindowClient._id)
             .select('startDate endDate packageDuration').lean();
-        await assertCode('past calculated end', () =>
+        await assertCode('outside edit window', () =>
             clientSubscriptionService.updateSubscription(
-                updateParams(trainerA._id, pastEndClient._id, '1_month')
-            ), 'SUBSCRIPTION_END_DATE_IN_PAST', 409);
+                updateParams(trainerA._id, pastWindowClient._id, '1_month')
+            ), 'SUBSCRIPTION_EDIT_WINDOW_EXPIRED', 409);
 
         const afterSub = await ClientSubscription.findById(pastEndSubscription._id).lean();
-        const afterClient = await User.findById(pastEndClient._id)
+        const afterClient = await User.findById(pastWindowClient._id)
             .select('startDate endDate packageDuration').lean();
         assert.equal(afterSub.packageDuration, beforeSub.packageDuration);
         assert.equal(afterSub.startDate.toISOString(), beforeSub.startDate.toISOString());
@@ -268,7 +255,7 @@ async function main() {
     const ongoingTarget = await createSubscription(
         trainerA._id,
         ongoingTargetClient._id,
-        { endOffset: 0 }
+        { startOffsetDays: 6 }
     );
     await check('finite subscription can be updated to ongoing with null end date', (async () => {
         const updated = await clientSubscriptionService.updateSubscription(
@@ -289,13 +276,15 @@ async function main() {
         assert.equal(audit.newEndDate, null);
     })());
 
-    for (const [days, expectedCode] of [
-        [8, 'SUBSCRIPTION_NOT_EDITABLE_YET'],
-        [-1, 'SUBSCRIPTION_ALREADY_EXPIRED'],
+    for (const [label, startOffsetDays, expectedCode] of [
+        ['seven days since start', 7, 'SUBSCRIPTION_EDIT_WINDOW_EXPIRED'],
+        ['eight days since start', 8, 'SUBSCRIPTION_EDIT_WINDOW_EXPIRED'],
+        ['future start date', -1, 'SUBSCRIPTION_EDIT_WINDOW_EXPIRED'],
+        ['expired subscription', 39, 'SUBSCRIPTION_ALREADY_EXPIRED'],
     ]) {
         const client = await createUser('client', trainerA._id);
-        await createSubscription(trainerA._id, client._id, { endOffset: days });
-        await check(`${days < 0 ? 'expired' : 'more than 7 days'} update rejection`,
+        await createSubscription(trainerA._id, client._id, { startOffsetDays });
+        await check(`${label} update rejection`,
             assertCode('eligibility', () => clientSubscriptionService.updateSubscription(
                 updateParams(trainerA._id, client._id, '3_months')
             ), expectedCode, 409));
@@ -306,7 +295,7 @@ async function main() {
         ['cancelled', 'SUBSCRIPTION_CANCELLED'],
     ]) {
         const client = await createUser('client', trainerA._id);
-        await createSubscription(trainerA._id, client._id, { status, endOffset: 0 });
+        await createSubscription(trainerA._id, client._id, { status, startOffsetDays: 6 });
         await check(`${status} update rejection`, assertCode(status, () =>
             clientSubscriptionService.updateSubscription(
                 updateParams(trainerA._id, client._id, '3_months')
@@ -329,14 +318,14 @@ async function main() {
         ), 'SUBSCRIPTION_NOT_FOUND', 404));
 
     const foreignClient = await createUser('client', trainerB._id);
-    await createSubscription(trainerB._id, foreignClient._id, { endOffset: 0 });
+    await createSubscription(trainerB._id, foreignClient._id, { startOffsetDays: 6 });
     await check('trainer ownership is enforced with stable code', assertCode('ownership', () =>
         clientSubscriptionService.updateSubscription(
             updateParams(trainerA._id, foreignClient._id, '3_months')
         ), 'CLIENT_NOT_OWNED_BY_TRAINER', 403));
 
     const invalidClient = await createUser('client', trainerA._id);
-    await createSubscription(trainerA._id, invalidClient._id, { endOffset: 0 });
+    await createSubscription(trainerA._id, invalidClient._id, { startOffsetDays: 6 });
     await check('invalid duration returns stable code', assertCode('duration', () =>
         clientSubscriptionService.updateSubscription(
             updateParams(trainerA._id, invalidClient._id, '4_weeks')
@@ -346,7 +335,7 @@ async function main() {
     const auditFailureSubscription = await createSubscription(
         trainerA._id,
         auditFailureClient._id,
-        { endOffset: 0 }
+        { startOffsetDays: 6 }
     );
     const originalCreate = ClientSubscriptionAudit.create;
     ClientSubscriptionAudit.create = async () => {
@@ -374,7 +363,7 @@ async function main() {
     const snapshotFailureSubscription = await createSubscription(
         trainerA._id,
         snapshotFailureClient._id,
-        { endOffset: 0 }
+        { startOffsetDays: 6 }
     );
     User.updateOne = async (filter, ...args) => {
         if (String(filter?._id) === String(snapshotFailureClient._id)) {
@@ -399,7 +388,7 @@ async function main() {
     User.updateOne = originalUserUpdateOne;
 
     const raceClient = await createUser('client', trainerA._id);
-    await createSubscription(trainerA._id, raceClient._id, { endOffset: 0 });
+    await createSubscription(trainerA._id, raceClient._id, { startOffsetDays: 6 });
     await check('concurrent updates cannot silently overwrite', (async () => {
         const outcomes = await Promise.allSettled([
             clientSubscriptionService.updateSubscription(
@@ -425,7 +414,7 @@ async function main() {
     const httpClient = await createUser('client', trainerA._id);
     const httpSubscription = await createSubscription(trainerA._id, httpClient._id, {
         now: new Date(),
-        endOffset: 7,
+        startOffsetDays: 6,
     });
     server = app.listen(0, '127.0.0.1');
     await new Promise((resolve, reject) => {
@@ -456,6 +445,37 @@ async function main() {
         assert.equal(response.status, 200);
         assert.equal(json.data.subscription.id, String(httpSubscription._id));
         assert.equal(json.data.subscription.packageDuration, '6_months');
+        assert.equal(json.data.subscription.startDate, httpSubscription.startDate.toISOString());
+    })());
+
+    const outsideWindowClient = await createUser('client', trainerA._id);
+    const outsideWindowSubscription = await createSubscription(
+        trainerA._id,
+        outsideWindowClient._id,
+        { now: new Date(), startOffsetDays: 7 }
+    );
+    await check('authenticated PATCH rejects a subscription outside the start window', (async () => {
+        const response = await fetch(
+            `${base}/clients/${outsideWindowClient._id}/subscription`,
+            {
+                method: 'PATCH',
+                headers: {
+                    authorization: `Bearer ${token}`,
+                    'content-type': 'application/json',
+                },
+                body: JSON.stringify({ packageDuration: '3_months' }),
+            }
+        );
+        const json = await response.json();
+        assert.equal(response.status, 409);
+        assert.equal(json.errors?.[0]?.code, 'SUBSCRIPTION_EDIT_WINDOW_EXPIRED');
+        const unchanged = await ClientSubscription.findById(outsideWindowSubscription._id).lean();
+        assert.equal(unchanged.packageDuration, outsideWindowSubscription.packageDuration);
+        assert.equal(unchanged.startDate.toISOString(), outsideWindowSubscription.startDate.toISOString());
+        assert.equal(
+            await ClientSubscriptionAudit.countDocuments({ subscriptionId: outsideWindowSubscription._id }),
+            0
+        );
     })());
 
     await check('PATCH invalid duration returns stable code', (async () => {
