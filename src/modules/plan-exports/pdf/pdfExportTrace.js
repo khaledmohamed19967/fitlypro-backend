@@ -139,16 +139,22 @@ export const createPdfExportTrace = (exportId, baseMeta = {}) => {
     const stages = {};
 
     const log = (event, payload = {}) => {
-        console.info(
-            JSON.stringify({
-                scope: 'plan-export',
-                event,
-                exportId,
-                elapsedMs: Date.now() - startedAt,
-                ...baseMeta,
-                ...payload,
-            })
-        );
+        try {
+            console.info(
+                JSON.stringify({
+                    scope: 'plan-export',
+                    event,
+                    exportId,
+                    // Distinguishes warm instances when correlating browser reuse.
+                    pid: process.pid,
+                    elapsedMs: Date.now() - startedAt,
+                    ...baseMeta,
+                    ...payload,
+                })
+            );
+        } catch {
+            // Logging must never break PDF generation.
+        }
     };
 
     /**

@@ -35,6 +35,7 @@
     "pdf-studio": "node scripts/pdf-studio.mjs",
     "test:pdf-studio": "node scripts/test-pdf-studio.mjs",
     "test:pdf-renderer": "node scripts/test-pdf-renderer-runtime.mjs",
+    "test:pdf-lifecycle": "node scripts/test-pdf-export-lifecycle.mjs",
     "test:elevate-nutrition-pdf": "node scripts/test-elevate-nutrition-pdf.mjs",
     "test:elevate-example-week": "node scripts/test-elevate-example-week.mjs",
     "test:contact": "node scripts/test-contact.mjs"
