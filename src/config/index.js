@@ -31,6 +31,10 @@ const PRODUCTION_API_URL = 'https://fitlypro-backend.netlify.app';
 const port = Number(process.env.PORT || process.env.APP_PORT) || 8000;
 const apiPrefix = process.env.API_PREFIX || '/api/v1';
 const env = process.env.NODE_ENV || process.env.APP_NODE_ENV || 'development';
+const readPositiveInteger = (value, fallback) => {
+    const parsed = Number(value);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+};
 
 // Public base URL (scheme + host, no trailing slash)
 const apiBaseUrl =
@@ -107,6 +111,24 @@ const config = {
         supportInbox: process.env.CONTACT_SUPPORT_EMAIL
             ? String(process.env.CONTACT_SUPPORT_EMAIL).trim()
             : 'support@fitlyflow.com',
+    },
+
+    // Optional Cloudflare R2 storage integration (credentials remain server-side).
+    r2: {
+        accountId: process.env.R2_ACCOUNT_ID?.trim() || null,
+        accessKeyId: process.env.R2_ACCESS_KEY_ID?.trim() || null,
+        secretAccessKey: process.env.R2_SECRET_ACCESS_KEY?.trim() || null,
+        bucketName: process.env.R2_BUCKET_NAME?.trim() || null,
+        endpoint: process.env.R2_ENDPOINT?.trim() || null,
+        region: process.env.R2_REGION?.trim() || 'auto',
+        presignedUrlExpiresIn: readPositiveInteger(
+            process.env.R2_PRESIGNED_URL_EXPIRES_IN,
+            900
+        ),
+        presignedUrlMaxExpiresIn: Math.min(
+            readPositiveInteger(process.env.R2_PRESIGNED_URL_MAX_EXPIRES_IN, 3600),
+            604800
+        ),
     },
 
     contact: {
