@@ -3,6 +3,7 @@ import {
     DeleteObjectsCommand,
     GetObjectCommand,
     HeadObjectCommand,
+    CopyObjectCommand,
     PutObjectCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -61,13 +62,22 @@ const mapProviderError = (error, operation) => {
 
     const name = String(error?.name || '');
     const statusCode = Number(error?.$metadata?.httpStatusCode);
+    if (statusCode === 412 || ['PreconditionFailed', 'ConditionalRequestConflict'].includes(name)) {
+        const mapped = new ApiError(409, 'R2 conditional operation was not accepted');
+        mapped.r2Outcome = 'precondition_failed';
+        mapped.r2Operation = operation;
+        return mapped;
+    }
     if (statusCode === 404 || ['NotFound', 'NoSuchKey'].includes(name)) {
         return new ApiError(404, 'R2 object not found');
     }
     if (['InvalidAccessKeyId', 'SignatureDoesNotMatch', 'AccessDenied'].includes(name) || statusCode === 403) {
         return new ApiError(503, 'R2 storage authentication failed');
     }
-    return new ApiError(502, `R2 ${operation} failed`);
+    const mapped = new ApiError(502, `R2 ${operation} failed`);
+    mapped.r2Outcome = statusCode >= 500 || !statusCode ? 'unknown' : 'failed';
+    mapped.r2Operation = operation;
+    return mapped;
 };
 
 const getStorageDependencies = (dependencies = {}) => ({
@@ -99,6 +109,74 @@ const generatePresignedPutUrl = async (
             expiresIn: expiration,
             expiresAt: new Date(Date.now() + expiration * 1000).toISOString(),
             headers: { 'Content-Type': contentType },
+        };
+    } catch (error) {
+        throw mapProviderError(error, 'presigning');
+    }
+};
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const assertScopedId = (value, name) => {
+    if (typeof value !== 'string' || !UUID_PATTERN.test(value)) {
+        throw new ApiError(400, `Invalid ${name}`);
+    }
+};
+const assertPermanentOperationKey = (key, promotionOperationId) => {
+    const match = /^client-files\/([a-f0-9]{24})\/([a-f0-9]{24})\/([a-f0-9]{24})\/([0-9a-f-]{36})$/i.exec(key);
+    if (!match || match[4].toLowerCase() !== promotionOperationId.toLowerCase()) {
+        throw new ApiError(400, 'Invalid permanent promotion key');
+    }
+    return match;
+};
+
+const generatePresignedStagingPutUrl = async (
+    { trainerId, clientId, uploadAttemptId, contentType, expiresIn } = {},
+    dependencies = {}
+) => {
+    assertScopedId(uploadAttemptId, 'upload attempt ID');
+    if (typeof trainerId !== 'string' || !/^[a-f0-9]{24}$/i.test(trainerId)) throw new ApiError(400, 'Invalid trainer ID');
+    if (typeof clientId !== 'string' || !/^[a-f0-9]{24}$/i.test(clientId)) throw new ApiError(400, 'Invalid client ID');
+    assertContentType(contentType);
+    const key = `client-file-staging/${trainerId}/${clientId}/${uploadAttemptId}`;
+    assertKey(key);
+    const expiration = resolveExpiration(expiresIn);
+    const metadataHeader = 'x-amz-meta-upload-attempt-id';
+    const headers = {
+        'Content-Type': contentType,
+        'If-None-Match': '*',
+        'x-amz-meta-upload-attempt-id': uploadAttemptId,
+    };
+    try {
+        const { client, bucketName, signUrl } = getStorageDependencies(dependencies);
+        const url = await signUrl(
+            client,
+            new PutObjectCommand({
+                Bucket: bucketName,
+                Key: key,
+                ContentType: contentType,
+                IfNoneMatch: '*',
+                Metadata: { 'upload-attempt-id': uploadAttemptId },
+            }),
+            {
+                expiresIn: expiration,
+                signableHeaders: new Set(['content-type', 'if-none-match', metadataHeader]),
+                unhoistableHeaders: new Set(['if-none-match', metadataHeader]),
+            }
+        );
+        const signedHeaderNames = new URL(url).searchParams
+            .get('X-Amz-SignedHeaders')
+            ?.split(';')
+            .filter((header) => header && header !== 'host')
+            .sort();
+        const requiredHeaderNames = Object.keys(headers).map((header) => header.toLowerCase()).sort();
+        if (!signedHeaderNames || JSON.stringify(signedHeaderNames) !== JSON.stringify(requiredHeaderNames)) {
+            throw new ApiError(502, 'R2 staging presigning did not sign exactly the required headers');
+        }
+        return {
+            url,
+            expiresIn: expiration,
+            expiresAt: new Date(Date.now() + expiration * 1000).toISOString(),
+            headers,
         };
     } catch (error) {
         throw mapProviderError(error, 'presigning');
@@ -141,6 +219,92 @@ const headObject = async ({ key } = {}, dependencies = {}) => {
         };
     } catch (error) {
         throw mapProviderError(error, 'object inspection');
+    }
+};
+
+const copyObjectForPromotion = async ({
+    sourceKey,
+    destinationKey,
+    sourceEtag,
+    uploadAttemptId,
+    promotionOperationId,
+    fileId,
+    contentType,
+} = {}, dependencies = {}) => {
+    assertKey(sourceKey);
+    assertKey(destinationKey);
+    assertScopedId(uploadAttemptId, 'upload attempt ID');
+    assertScopedId(promotionOperationId, 'promotion operation ID');
+    if (typeof fileId !== 'string' || !/^[a-f0-9]{24}$/i.test(fileId)) throw new ApiError(400, 'Invalid file ID');
+    if (typeof sourceEtag !== 'string' || sourceEtag.length === 0) throw new ApiError(400, 'Invalid source ETag');
+    assertContentType(contentType);
+    const sourceMatch = /^client-file-staging\/([a-f0-9]{24})\/([a-f0-9]{24})\/([0-9a-f-]{36})$/i.exec(sourceKey);
+    const destinationMatch = assertPermanentOperationKey(destinationKey, promotionOperationId);
+    if (!sourceMatch || sourceMatch[3].toLowerCase() !== uploadAttemptId.toLowerCase() ||
+        sourceMatch[1].toLowerCase() !== destinationMatch[1].toLowerCase() ||
+        sourceMatch[2].toLowerCase() !== destinationMatch[2].toLowerCase() ||
+        destinationMatch[3].toLowerCase() !== fileId.toLowerCase()) {
+        throw new ApiError(400, 'Invalid promotion key scope');
+    }
+    const expectedMetadata = {
+        'object-type': 'promoted-file',
+        'upload-attempt-id': uploadAttemptId,
+        'promotion-operation-id': promotionOperationId,
+        'file-id': fileId,
+    };
+    try {
+        const { client, bucketName } = getStorageDependencies(dependencies);
+        const copySource = `/${bucketName}/${sourceKey.split('/').map(encodeURIComponent).join('/')}`;
+        const command = new CopyObjectCommand({
+            Bucket: bucketName,
+            Key: destinationKey,
+            CopySource: copySource,
+            CopySourceIfMatch: sourceEtag,
+            MetadataDirective: 'REPLACE',
+            Metadata: expectedMetadata,
+            ContentType: contentType,
+        });
+        // This Cloudflare-only condition must be attached before SigV4 signing.
+        // The promotion fails closed if the SDK cannot build and sign this header.
+        command.middlewareStack.add(
+            (next) => async (args) => {
+                if (!args.request?.headers) throw new Error('CopyObject request headers unavailable');
+                args.request.headers['cf-copy-destination-if-none-match'] = '*';
+                return next(args);
+            },
+            { step: 'build', name: 'r2CopyDestinationIfNoneMatch', priority: 'high' }
+        );
+        const result = await client.send(command);
+        return { etag: result.CopyObjectResult?.ETag ?? null, lastModified: result.CopyObjectResult?.LastModified ?? null };
+    } catch (error) {
+        throw mapProviderError(error, 'conditional promotion copy');
+    }
+};
+
+const putDeletionTombstone = async ({ key, deletionOperationId, promotionOperationId, uploadAttemptId = null } = {}, dependencies = {}) => {
+    assertKey(key);
+    assertScopedId(deletionOperationId, 'deletion operation ID');
+    assertScopedId(promotionOperationId, 'promotion operation ID');
+    if (uploadAttemptId != null) assertScopedId(uploadAttemptId, 'upload attempt ID');
+    assertPermanentOperationKey(key, promotionOperationId);
+    try {
+        const { client, bucketName } = getStorageDependencies(dependencies);
+        await client.send(new PutObjectCommand({
+            Bucket: bucketName,
+            Key: key,
+            Body: '',
+            ContentLength: 0,
+            ContentType: 'application/octet-stream',
+            Metadata: {
+                'object-type': 'deletion-tombstone',
+                'deletion-operation-id': deletionOperationId,
+                'promotion-operation-id': promotionOperationId,
+                ...(uploadAttemptId ? { 'upload-attempt-id': uploadAttemptId } : {}),
+            },
+        }));
+        return { written: true };
+    } catch (error) {
+        throw mapProviderError(error, 'tombstone write');
     }
 };
 
@@ -221,16 +385,22 @@ const deleteObjects = async ({ keys } = {}, dependencies = {}) => {
 
 export {
     generatePresignedPutUrl,
+    generatePresignedStagingPutUrl,
     generatePresignedGetUrl,
     headObject,
+    copyObjectForPromotion,
+    putDeletionTombstone,
     deleteObject,
     deleteObjects,
 };
 
 export default {
     generatePresignedPutUrl,
+    generatePresignedStagingPutUrl,
     generatePresignedGetUrl,
     headObject,
+    copyObjectForPromotion,
+    putDeletionTombstone,
     deleteObject,
     deleteObjects,
 };
