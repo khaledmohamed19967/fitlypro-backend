@@ -468,10 +468,12 @@ const listFolders = async ({ trainerId, clientId, parentId = 'root', page = 1, l
     const parent = parentId === 'root' || parentId == null
         ? null
         : await resolveParent({ parentId, clientId, trainerId });
+    if (parent) assertFolderActive(parent);
     const filter = {
         trainer: trainerId,
         client: clientId,
         parent: parent?._id ?? null,
+        ...activeFolderFilter(),
     };
     const [folders, total] = await Promise.all([
         ClientFolder.find(filter)

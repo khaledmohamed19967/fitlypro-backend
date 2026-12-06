@@ -14,6 +14,7 @@ import {
     runClientFilesTransaction,
     touchClientFolderForMutation,
 } from './client-folder.service.js';
+import { toPublicClientFile } from './client-file.presenter.js';
 
 const activeFolderFilter = {
     $or: [{ deletionStatus: 'active' }, { deletionStatus: { $exists: false } }],
@@ -33,18 +34,7 @@ const sanitizeFileName = (input, mimeType) => {
     return name;
 };
 
-const safeFile = (file) => ({
-    id: String(file._id),
-    name: file.name,
-    originalName: file.originalName,
-    mimeType: file.mimeType,
-    size: file.size,
-    category: file.category,
-    status: file.status,
-    folderId: file.folder ? String(file.folder) : null,
-    createdAt: file.createdAt,
-    updatedAt: file.updatedAt,
-});
+const safeFile = (file) => toPublicClientFile(file);
 
 const assertFolderOwnedAndActive = async ({ folderId, trainerId, clientId, session }) => {
     if (folderId == null) return null;
@@ -170,11 +160,24 @@ const metadataMatches = (actual, expected) =>
     actual?.metadata?.['upload-attempt-id'] === expected.uploadAttemptId &&
     actual?.metadata?.['promotion-operation-id'] === expected.promotionOperationId &&
     actual?.metadata?.['file-id'] === expected.fileId;
+const isDeletionTombstoneObject = (actual) =>
+    actual?.metadata?.['object-type'] === 'deletion-tombstone';
+
 const destinationMatches = (actual, operation) =>
+    !isDeletionTombstoneObject(actual) &&
     actual?.key === operation.destinationKey &&
     actual.contentType === operation.expectedContentType &&
     actual.contentLength === operation.expectedContentLength &&
     metadataMatches(actual, operation.expectedMetadata);
+
+const assertPromotionNotDeletionFenced = (operation) => {
+    if (operation.state === 'destination_fenced') {
+        throw new ApiError(409, 'Promotion destination was fenced by deletion');
+    }
+    if (!operation.active && operation.state !== 'verified') {
+        throw new ApiError(409, 'Promotion operation is no longer active');
+    }
+};
 
 const markAttemptUnknown = async ({ attemptId, trainerId, clientId, fileId, category }) => {
     try {
@@ -228,6 +231,9 @@ const persistStageVerificationAndAllocate = async ({ attemptId, trainerId, clien
         if (!attempt || attempt.claimToken !== claimToken || attempt.state === 'promoted') {
             throw new ApiError(409, 'Upload confirmation claim changed; retry');
         }
+        if (attempt.deletionOperationId) {
+            throw new ApiError(409, 'Upload attempt is claimed for deletion');
+        }
         if (idString(file.folder) !== idString(attempt.folder) || file.mimeType !== attempt.expectedMimeType || file.size !== attempt.expectedSize) {
             throw new ApiError(409, 'Upload intent metadata is inconsistent');
         }
@@ -278,7 +284,11 @@ const finalizePromotion = async ({ operationId, trainerId, clientId, fileId, act
         const operation = await PromotionOperation.findOne({
             promotionOperationId: operationId, trainer: trainerId, client: clientId, file: fileId,
         }).session(session);
-        if (!operation || !destinationMatches(actual, operation)) throw new ApiError(409, 'Promotion destination verification failed');
+        if (!operation) throw new ApiError(404, 'Promotion operation not found');
+        assertPromotionNotDeletionFenced(operation);
+        if (!destinationMatches(actual, operation)) {
+            throw new ApiError(409, 'Promotion destination verification failed');
+        }
         const attempt = await UploadAttempt.findOne({
             _id: operation.uploadAttempt, uploadAttemptId: operation.uploadAttemptId,
             trainer: trainerId, client: clientId, file: fileId,
@@ -329,18 +339,47 @@ const finalizePromotion = async ({ operationId, trainerId, clientId, fileId, act
     return { file: safeFile(finalFile), alreadyConfirmed };
 };
 
+const fencePromotionAfterDeletion = async ({ operationId, trainerId, clientId, fileId }) => {
+    await runClientFilesTransaction(async (session) => {
+        const operation = await PromotionOperation.findOne({
+            _id: operationId, trainer: trainerId, client: clientId, file: fileId,
+        }).session(session);
+        if (!operation || operation.state === 'destination_fenced') return;
+        operation.transitionTo('destination_fenced');
+        operation.active = false;
+        operation.leaseToken = null;
+        operation.leaseUntil = null;
+        await operation.save({ session });
+    }, 'Could not fence promotion after deletion');
+};
+
 const reconcilePromotion = async ({ operation, trainerId, clientId, fileId }) => {
+    const latest = await PromotionOperation.findOne({
+        _id: operation._id, trainer: trainerId, client: clientId, file: fileId,
+    });
+    if (!latest) throw new ApiError(409, 'Promotion operation is missing');
+    if (latest.state === 'destination_fenced' || !latest.active) {
+        throw new ApiError(409, 'Promotion destination was fenced by deletion');
+    }
     let actual;
     try {
-        actual = await r2Storage.headObject({ key: operation.destinationKey });
+        actual = await r2Storage.headObject({ key: latest.destinationKey });
     } catch (error) {
         if (error?.statusCode === 404) throw new ApiError(409, 'Promotion outcome is unresolved; retry confirmation later');
         throw error;
     }
-    if (!destinationMatches(actual, operation)) {
+    if (isDeletionTombstoneObject(actual)) {
+        throw new ApiError(409, 'Promotion destination is tombstoned');
+    }
+    const fileExists = await ClientFile.exists({ _id: fileId, trainer: trainerId, client: clientId });
+    if (!fileExists) {
+        await fencePromotionAfterDeletion({ operationId: latest._id, trainer: trainerId, clientId, fileId });
+        throw new ApiError(404, 'File not found');
+    }
+    if (!destinationMatches(actual, latest)) {
         throw new ApiError(409, 'Promotion destination is occupied by an unverified object; manual reconciliation is required');
     }
-    return finalizePromotion({ operationId: operation.promotionOperationId, trainerId, clientId, fileId, actual });
+    return finalizePromotion({ operationId: latest.promotionOperationId, trainerId, clientId, fileId, actual });
 };
 
 const dispatchPromotion = async ({ operation, trainerId, clientId, fileId }) => {
@@ -355,7 +394,9 @@ const dispatchPromotion = async ({ operation, trainerId, clientId, fileId }) => 
             uploadAttemptId: current.uploadAttemptId, trainer: trainerId, client: clientId, file: fileId,
         }).session(session);
         const file = await ClientFile.findOne({ _id: fileId, trainer: trainerId, client: clientId }).session(session);
-        if (!attempt || !file || attempt.deletionOperationId) throw new ApiError(409, 'Upload attempt is claimed for deletion');
+        if (!attempt || !file) throw new ApiError(409, 'Upload attempt is missing');
+        if (attempt.deletionOperationId) throw new ApiError(409, 'Upload attempt is claimed for deletion');
+        assertPromotionNotDeletionFenced(current);
         if (file.status !== 'pending' || idString(file.folder) !== idString(current.folder)) throw new ApiError(409, 'File state changed before promotion');
         const folder = await assertFolderOwnedAndActive({ folderId: file.folder, trainerId, clientId, session });
         if (folder) await touchClientFolderForMutation({ folderId: folder._id, trainerId, clientId, session });
@@ -424,6 +465,9 @@ const confirmStagedUpload = async ({ trainerId, clientId, file, fileId }) => {
     let attempt;
     let activeOperation = await PromotionOperation.findOne({ trainer: trainerId, client: clientId, file: fileId, active: true }).sort({ createdAt: -1 });
     if (activeOperation) {
+        if (activeOperation.state === 'destination_fenced' || !activeOperation.active) {
+            throw new ApiError(409, 'Promotion destination was fenced by deletion');
+        }
         if (activeOperation.state === 'verified') {
             const current = await ClientFile.findOne({ _id: fileId, trainer: trainerId, client: clientId });
             if (current?.status === 'uploaded' && current.storageKey === activeOperation.destinationKey) {
@@ -543,5 +587,7 @@ const confirmUpload = async ({ trainerId, clientId, fileId }) => {
     if (file.storageKey) return confirmLegacyUpload({ trainerId, clientId, fileId, file });
     return confirmStagedUpload({ trainerId, clientId, file, fileId });
 };
+
+export { assertPromotionNotDeletionFenced, destinationMatches, isDeletionTombstoneObject };
 
 export default { createUploadIntent, confirmUpload };

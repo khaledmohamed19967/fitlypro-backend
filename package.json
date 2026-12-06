@@ -50,6 +50,8 @@
     "test:client-folder-management": "node scripts/test-client-folder-management.mjs --target=testing",
     "test:client-folder-contracts": "node scripts/test-client-folder-contracts.mjs",
     "test:client-file-uploads": "node scripts/test-client-file-uploads.mjs --target=testing",
+    "test:client-file-race-safety": "node scripts/test-client-file-race-safety.mjs --target=testing",
+    "test:client-files-api-readiness": "node scripts/test-client-files-api-readiness.mjs --target=testing",
     "test:client-file-operation-models": "node scripts/test-client-file-operation-models.mjs --target=testing",
     "test:client-file-legacy-models": "node scripts/test-client-file-legacy-models.mjs",
     "test:client-file-legacy-backfill": "node scripts/test-client-file-legacy-backfill.mjs --target=testing",

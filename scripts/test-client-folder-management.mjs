@@ -361,8 +361,12 @@ try {
             trainerId: trainerA._id,
             clientId: clientA._id,
         });
-        const retryFolder = visibleForRetry.folders.find((folder) => String(folder._id) === String(root._id));
-        assert.equal(retryFolder?.deletionStatus, 'deleting');
+        assert.equal(
+            visibleForRetry.folders.some((folder) => String(folder._id) === String(root._id)),
+            false,
+            'deletion-fenced folders are hidden from browse listings',
+        );
+        assert.equal((await ClientFolder.findById(root._id)).deletionStatus, 'deleting');
     });
     await check('Missing, duplicate, and unconfirmed results retain retryable metadata', async () => {
         for (const response of [
@@ -558,10 +562,11 @@ try {
             trainerId: trainerA._id,
             clientId: clientA._id,
         });
-            const visibleDeletingRoot = duringDeletion.folders.find(
-                (folder) => String(folder._id) === String(deletingRoot._id)
+            assert.equal(
+                duringDeletion.folders.some((folder) => String(folder._id) === String(deletingRoot._id)),
+                false,
+                'deletion-fenced folders are hidden from browse listings',
             );
-            assert.equal(visibleDeletingRoot?.deletionStatus, 'deleting');
         await expectApiError(clientFolderService.updateFolder({
             trainerId: trainerA._id,
             clientId: clientA._id,
