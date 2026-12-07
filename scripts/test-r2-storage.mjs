@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import {
     DeleteObjectCommand,
     DeleteObjectsCommand,
+    CopyObjectCommand,
     GetObjectCommand,
     HeadObjectCommand,
     PutObjectCommand,
 } from '@aws-sdk/client-s3';
+import { S3Client } from '@aws-sdk/client-s3';
+import { Readable } from 'node:stream';
 import {
     createR2Client,
     deleteObject,
@@ -13,6 +16,9 @@ import {
     getR2Client,
     generatePresignedGetUrl,
     generatePresignedPutUrl,
+    generatePresignedStagingPutUrl,
+    copyObjectForPromotion,
+    putDeletionTombstone,
     headObject,
     isR2Configured,
 } from '../src/integrations/cloudflare-r2/index.js';
@@ -110,6 +116,94 @@ assert.deepEqual(
 );
 assert.equal(signedPut.headers['Content-Type'], 'application/pdf');
 assert.equal(signedPutUrl.searchParams.get('X-Amz-SignedHeaders').includes('content-length'), false);
+
+const uploadAttemptId = '550e8400-e29b-41d4-a716-446655440000';
+const trainerId = '1234567890abcdef12345678';
+const clientId = 'abcdef123456789012345678';
+const staging = await generatePresignedStagingPutUrl({
+    trainerId, clientId, uploadAttemptId, contentType: 'text/plain', expiresIn: 180,
+}, { client: signingClient });
+const stagingUrl = new URL(staging.url);
+assert.deepEqual(stagingUrl.searchParams.get('X-Amz-SignedHeaders').split(';').sort(), [
+    'content-type', 'host', 'if-none-match', 'x-amz-meta-upload-attempt-id',
+].sort());
+assert.deepEqual(staging.headers, {
+    'Content-Type': 'text/plain',
+    'If-None-Match': '*',
+    'x-amz-meta-upload-attempt-id': uploadAttemptId,
+});
+await expectApiError(
+    () => generatePresignedStagingPutUrl({ trainerId, clientId, uploadAttemptId, contentType: 'text/plain' },
+        storageDependencies(async () => ({}), async () => 'https://signed.example/?X-Amz-SignedHeaders=host')),
+    502,
+    'R2 staging presigning did not sign exactly the required headers'
+);
+
+const promotionOperationId = '550e8400-e29b-41d4-a716-446655440001';
+const fileId = 'abcdefabcdefabcdefabcdef';
+const sourceKey = `client-file-staging/${trainerId}/${clientId}/${uploadAttemptId}`;
+const destinationKey = `client-files/${trainerId}/${clientId}/${fileId}/${promotionOperationId}`;
+let copiedCommand;
+const copied = await copyObjectForPromotion({
+    sourceKey, destinationKey, sourceEtag: '"opaque-etag"', uploadAttemptId,
+    promotionOperationId, fileId, contentType: 'text/plain',
+}, storageDependencies(async (command) => {
+    copiedCommand = command;
+    return { CopyObjectResult: { ETag: '"copy-etag"' } };
+}));
+assert.ok(copiedCommand instanceof CopyObjectCommand);
+assert.equal(copiedCommand.input.CopySourceIfMatch, '"opaque-etag"');
+assert.equal(copiedCommand.input.MetadataDirective, 'REPLACE');
+assert.equal(copiedCommand.input.ContentType, 'text/plain');
+assert.deepEqual(copiedCommand.input.Metadata, {
+    'object-type': 'promoted-file',
+    'upload-attempt-id': uploadAttemptId,
+    'promotion-operation-id': promotionOperationId,
+    'file-id': fileId,
+});
+assert.equal(copied.etag, '"copy-etag"');
+
+let capturedCopyRequest;
+const wireClient = new S3Client({
+    endpoint: `https://${configured.accountId}.r2.cloudflarestorage.com`,
+    region: 'auto',
+    credentials: { accessKeyId: 'test-access', secretAccessKey: 'test-secret' },
+    requestHandler: {
+        async handle(request) {
+            capturedCopyRequest = request;
+            return {
+                response: {
+                    statusCode: 200,
+                    headers: {},
+                    body: Readable.from(['<CopyObjectResult><ETag>&quot;wire-etag&quot;</ETag></CopyObjectResult>']),
+                },
+            };
+        },
+        destroy() {},
+    },
+});
+await copyObjectForPromotion({
+    sourceKey, destinationKey, sourceEtag: '"opaque-etag"', uploadAttemptId,
+    promotionOperationId, fileId, contentType: 'text/plain',
+}, { client: wireClient });
+assert.equal(capturedCopyRequest.headers['cf-copy-destination-if-none-match'], '*');
+assert.equal(capturedCopyRequest.headers['x-amz-copy-source-if-match'], '"opaque-etag"');
+assert.match(capturedCopyRequest.headers.authorization, /SignedHeaders=[^,]*cf-copy-destination-if-none-match/);
+assert.match(capturedCopyRequest.headers.authorization, /SignedHeaders=[^,]*x-amz-copy-source-if-match/);
+wireClient.destroy();
+
+let tombstoneCommand;
+const deletionOperationId = '550e8400-e29b-41d4-a716-446655440002';
+assert.deepEqual(await putDeletionTombstone({ key: destinationKey, deletionOperationId, promotionOperationId, uploadAttemptId },
+    storageDependencies(async (command) => { tombstoneCommand = command; return {}; })), { written: true });
+assert.ok(tombstoneCommand instanceof PutObjectCommand);
+assert.equal(tombstoneCommand.input.ContentLength, 0);
+assert.deepEqual(tombstoneCommand.input.Metadata, {
+    'object-type': 'deletion-tombstone',
+    'deletion-operation-id': deletionOperationId,
+    'promotion-operation-id': promotionOperationId,
+    'upload-attempt-id': uploadAttemptId,
+});
 const signedGet = await generatePresignedGetUrl(
     { key: 'opaque-id' },
     { client: signingClient }
@@ -323,6 +417,14 @@ await expectApiError(
     })),
     503,
     'R2 storage authentication failed'
+);
+await assert.rejects(
+    () => copyObjectForPromotion({ sourceKey, destinationKey, sourceEtag: 'x', uploadAttemptId, promotionOperationId, fileId, contentType: 'text/plain' }, storageDependencies(async () => { const error = new Error('provider detail'); error.name = 'PreconditionFailed'; error.$metadata = { httpStatusCode: 412 }; throw error; })),
+    (error) => error instanceof ApiError && error.statusCode === 409 && error.r2Outcome === 'precondition_failed'
+);
+await assert.rejects(
+    () => copyObjectForPromotion({ sourceKey, destinationKey, sourceEtag: 'x', uploadAttemptId, promotionOperationId, fileId, contentType: 'text/plain' }, storageDependencies(async () => { const error = new Error('provider detail'); error.code = 'ECONNRESET'; throw error; })),
+    (error) => error instanceof ApiError && error.r2Outcome === 'unknown' && !error.message.includes('provider detail')
 );
 await expectApiError(
     () => generatePresignedGetUrl({ key: 'opaque-id' }, storageDependencies(async () => ({}), async () => {

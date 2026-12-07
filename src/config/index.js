@@ -131,6 +131,22 @@ const config = {
         ),
     },
 
+    // Direct client-file uploads are size-checked again with HeadObject.
+    clientFiles: {
+        maxUploadSizeBytes: readPositiveInteger(
+            process.env.CLIENT_FILES_MAX_UPLOAD_SIZE_BYTES,
+            25 * 1024 * 1024
+        ),
+        uploadUrlExpiresIn: Math.min(
+            readPositiveInteger(process.env.CLIENT_FILES_UPLOAD_URL_EXPIRES_IN, 300),
+            600
+        ),
+        deletionBatchSize: Math.min(
+            readPositiveInteger(process.env.CLIENT_FILES_DELETION_BATCH_SIZE, 5),
+            10
+        ),
+    },
+
     contact: {
         ipHashSalt:
             process.env.CONTACT_IP_HASH_SALT ||

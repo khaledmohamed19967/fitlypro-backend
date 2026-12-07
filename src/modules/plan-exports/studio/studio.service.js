@@ -3,6 +3,7 @@
  */
 
 import mongoose from 'mongoose';
+import { DATABASE_CONNECTION_OPTIONS } from '../../../config/database.js';
 import User from '../../users/user.model.js';
 import workoutPlanService from '../../workout-plans/workout-plan.service.js';
 import nutritionPlanService from '../../nutrition-plans/nutrition-plan.service.js';
@@ -35,7 +36,7 @@ export const ensureStudioMongo = async () => {
     }
 
     if (!connecting) {
-        connecting = mongoose.connect(url).finally(() => {
+        connecting = mongoose.connect(url, DATABASE_CONNECTION_OPTIONS).finally(() => {
             connecting = null;
         });
     }
