@@ -29,7 +29,7 @@ export const verifyPassword = async (user, password, errorMessage = 'Invalid ema
  * @returns {Promise<Document>} User document with password selected
  */
 export const findUserForAuth = async (email) => {
-    const user = await User.findByEmail(email).select('+password');
+    const user = await User.findByEmail(email).select('+password +avatarKey');
     if (!user) {
         throw new ApiError(401, 'Invalid email or password');
     }

@@ -48,10 +48,14 @@ export const paginateCollection = async ({
     page,
     limit,
     lean = true,
+    select = null,
 }) => {
     const { page: safePage, limit: safeLimit, skip } = resolvePagination({ page, limit });
 
     let query = model.find(filter).sort(sort).skip(skip).limit(safeLimit);
+    if (select) {
+        query = query.select(select);
+    }
     if (lean) {
         query = query.lean();
     }

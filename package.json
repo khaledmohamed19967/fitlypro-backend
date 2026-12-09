@@ -46,6 +46,8 @@
     "preflight:client-files-indexes": "node scripts/preflight-client-files-indexes.mjs",
     "test:client-file-index-preflight": "node scripts/test-client-file-index-preflight.mjs --target=testing",
     "test:client-files-docs": "node scripts/test-client-files-docs.mjs",
+    "test:client-avatar-uploads": "node scripts/test-client-avatar-uploads.mjs --target=testing",
+    "test:prospect-body-photos": "node scripts/test-prospect-body-photos.mjs --target=testing",
     "test:client-files-models": "node scripts/test-client-files-models.mjs",
     "test:client-folder-management": "node scripts/test-client-folder-management.mjs --target=testing",
     "test:client-folder-stats": "node scripts/test-client-folder-stats.mjs --target=testing",

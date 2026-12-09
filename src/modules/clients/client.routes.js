@@ -9,6 +9,8 @@ import {
     reactivateClient,
     addProgressNote,
     getTrainerStats,
+    createClientAvatarUploadIntent,
+    confirmClientAvatarUpload,
 } from './client.controller.js';
 import {
     validateCreateClient,
@@ -16,7 +18,11 @@ import {
     validateUpdateClientPlan,
     validateProgressNote,
 } from './client.validator.js';
-import { validate } from '../../middlewares/validate.js';
+import {
+    validateCreateAvatarUploadIntent,
+    validateTrainerAvatarUploadParams,
+} from '../avatars/avatar-upload.validator.js';
+import { validate, validateParams } from '../../middlewares/validate.js';
 import { protect, authorize } from '../../middlewares/auth.middleware.js';
 import nutritionProfileRoutes from '../nutrition-profiles/nutrition-profile.routes.js';
 import {
@@ -42,6 +48,20 @@ router.use(authorize('trainer', 'admin'));
 
 // Statistics route (before :id to avoid conflict)
 router.get('/stats', getTrainerStats);
+
+// Avatar upload intent & confirmation (before :id to avoid conflict)
+router.post(
+    '/avatar-upload-intents',
+    authorize('trainer'),
+    validate(validateCreateAvatarUploadIntent),
+    createClientAvatarUploadIntent
+);
+router.post(
+    '/avatar-upload-intents/:uploadId/confirm',
+    authorize('trainer'),
+    validateParams(validateTrainerAvatarUploadParams),
+    confirmClientAvatarUpload
+);
 
 // CRUD routes
 router

@@ -2,6 +2,11 @@ import clientService from './client.service.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { AVATAR_UPLOAD_SCOPES } from '../avatars/avatar-upload.constants.js';
+import {
+    confirmAvatarUpload,
+    createTrainerAvatarUploadIntent,
+} from '../avatars/avatar-upload.service.js';
 
 /**
  * Client Controller
@@ -210,5 +215,40 @@ export const getTrainerStats = asyncHandler(async (req, res) => {
 
     res.status(200).json(
         new ApiResponse(200, stats, 'Statistics retrieved successfully')
+    );
+});
+
+/**
+ * @desc    Create presigned upload intent for a new client avatar
+ * @route   POST /api/v1/clients/avatar-upload-intents
+ * @access  Private (Trainer only)
+ */
+export const createClientAvatarUploadIntent = asyncHandler(async (req, res) => {
+    const result = await createTrainerAvatarUploadIntent({
+        trainerId: req.user.id,
+        fileName: req.body.fileName,
+        contentType: req.body.contentType,
+        size: req.body.size,
+    });
+
+    res.status(201).json(
+        new ApiResponse(201, result, 'Avatar upload intent created successfully')
+    );
+});
+
+/**
+ * @desc    Confirm uploaded client avatar in R2
+ * @route   POST /api/v1/clients/avatar-upload-intents/:uploadId/confirm
+ * @access  Private (Trainer only)
+ */
+export const confirmClientAvatarUpload = asyncHandler(async (req, res) => {
+    const result = await confirmAvatarUpload({
+        uploadId: req.params.uploadId,
+        scope: AVATAR_UPLOAD_SCOPES.TRAINER_CLIENT_CREATE,
+        trainerId: req.user.id,
+    });
+
+    res.status(200).json(
+        new ApiResponse(200, result, 'Avatar upload confirmed successfully')
     );
 });
