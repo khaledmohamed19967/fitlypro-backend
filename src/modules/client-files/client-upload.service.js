@@ -14,6 +14,7 @@ import {
     runClientFilesTransaction,
     touchClientFolderForMutation,
 } from './client-folder.service.js';
+import { hasActiveFileDeletion } from './client-deletion.helpers.js';
 import { toPublicClientFile } from './client-file.presenter.js';
 
 const activeFolderFilter = {
@@ -51,16 +52,76 @@ const assertFolderOwnedAndActive = async ({ folderId, trainerId, clientId, sessi
     return folder;
 };
 
+const UNRESOLVED_PROMOTION_STATES = Object.freeze([
+    'allocated',
+    'copying',
+    'outcome_unknown',
+    'verified',
+]);
+
 const assertPendingNameAvailable = async ({ trainerId, clientId, folderId, name, session }) => {
+    const now = new Date();
     let query = ClientFile.findOne({ trainer: trainerId, client: clientId, folder: folderId, name, status: 'pending' });
     if (session) query = query.session(session);
     const existing = await query;
     if (!existing) return;
-    if (!existing.uploadExpiresAt || existing.uploadExpiresAt.getTime() > Date.now()) {
+    if (!existing.uploadExpiresAt || existing.uploadExpiresAt.getTime() > now.getTime()) {
         throw new ApiError(409, 'A pending upload with this file name already exists');
     }
+
+    if (await hasActiveFileDeletion({ trainerId, clientId, fileId: existing._id, session })) {
+        throw new ApiError(409, 'A pending upload with this file name is currently being deleted');
+    }
+
+    const crossScopePromotion = await PromotionOperation.exists({
+        file: existing._id,
+        $or: [{ trainer: { $ne: trainerId } }, { client: { $ne: clientId } }],
+    }).session(session);
+    if (crossScopePromotion) {
+        throw new ApiError(409, 'Existing upload promotion state is inconsistent');
+    }
+
+    const unresolvedPromotion = await PromotionOperation.exists({
+        file: existing._id,
+        trainer: trainerId,
+        client: clientId,
+        $or: [
+            { active: true },
+            { state: { $in: UNRESOLVED_PROMOTION_STATES } },
+        ],
+    }).session(session);
+    if (unresolvedPromotion) {
+        throw new ApiError(409, 'An existing upload promotion is in progress or unresolved');
+    }
+
+    const crossScopeAttempt = await UploadAttempt.exists({
+        file: existing._id,
+        $or: [{ trainer: { $ne: trainerId } }, { client: { $ne: clientId } }],
+    }).session(session);
+    if (crossScopeAttempt) {
+        throw new ApiError(409, 'Existing upload attempt ownership is inconsistent');
+    }
+
+    const blockingAttempt = await UploadAttempt.exists({
+        file: existing._id,
+        trainer: trainerId,
+        client: clientId,
+        $or: [
+            { deletionOperationId: { $ne: null } },
+            { claimUntil: { $gt: now } },
+            { state: { $in: ['object_verified', 'promotion_pending'] } },
+            {
+                state: 'outcome_unknown',
+                failureCategory: { $ne: 'STAGING_MISSING_AFTER_EXPIRY' },
+            },
+        ],
+    }).session(session);
+    if (blockingAttempt) {
+        throw new ApiError(409, 'A pending upload with this file name still has an active or ambiguous operation');
+    }
+
     const result = await ClientFile.updateOne(
-        { _id: existing._id, status: 'pending', uploadExpiresAt: { $lte: new Date() } },
+        { _id: existing._id, status: 'pending', uploadExpiresAt: { $lte: now } },
         { $set: { status: 'failed' } },
         { session }
     );
@@ -545,6 +606,9 @@ const confirmStagedUpload = async ({ trainerId, clientId, file, fileId }) => {
 
 const confirmLegacyUpload = async ({ trainerId, clientId, fileId, file }) => {
     await assertFolderOwnedAndActive({ folderId: file.folder, trainerId, clientId });
+    if (await hasActiveFileDeletion({ trainerId, clientId, fileId: file._id })) {
+        throw new ApiError(409, 'File is being deleted; retry after deletion completes');
+    }
     let actual;
     try { actual = await r2Storage.headObject({ key: file.storageKey }); }
     catch (error) {
@@ -558,6 +622,9 @@ const confirmLegacyUpload = async ({ trainerId, clientId, fileId, file }) => {
             if (!current) return;
             const folder = await assertFolderOwnedAndActive({ folderId: current.folder, trainerId, clientId, session });
             if (folder) await touchClientFolderForMutation({ folderId: folder._id, trainerId, clientId, session });
+            if (await hasActiveFileDeletion({ trainerId, clientId, fileId: current._id, session })) {
+                throw new ApiError(409, 'File is being deleted; retry after deletion completes');
+            }
             current.status = 'failed';
             await current.save({ session });
         }, 'Could not reject the upload; retry confirmation');
@@ -571,6 +638,9 @@ const confirmLegacyUpload = async ({ trainerId, clientId, fileId, file }) => {
         if (current.status !== 'pending') throw new ApiError(409, 'Only pending uploads can be confirmed');
         const folder = await assertFolderOwnedAndActive({ folderId: current.folder, trainerId, clientId, session });
         if (folder) await touchClientFolderForMutation({ folderId: folder._id, trainerId, clientId, session });
+        if (await hasActiveFileDeletion({ trainerId, clientId, fileId: current._id, session })) {
+            throw new ApiError(409, 'File is being deleted; retry after deletion completes');
+        }
         current.status = 'uploaded';
         confirmed = await current.save({ session });
     }, 'Could not confirm the upload; reload and retry');

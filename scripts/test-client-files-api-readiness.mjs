@@ -20,6 +20,7 @@ const suffix = crypto.randomUUID();
 const testDatabaseName = `ffapi-${suffix.replaceAll('-', '').slice(0, 20)}`;
 const results = [];
 const objectStore = new Map();
+const originalR2Config = { ...config.r2 };
 let server;
 let trainer;
 let otherTrainer;
@@ -109,6 +110,14 @@ const installMocks = () => {
         expiresIn: 300,
         expiresAt: new Date(Date.now() + 300_000).toISOString(),
     });
+    Object.assign(config.r2, {
+        accountId: '1234567890abcdef1234567890abcdef',
+        accessKeyId: 'mock-access-key',
+        secretAccessKey: 'mock-secret-key',
+        bucketName: 'mock-private-bucket',
+        endpoint: null,
+        region: 'auto',
+    });
 };
 
 try {
@@ -188,14 +197,46 @@ try {
         assert.equal((await repeat.json()).data.alreadyConfirmed, true);
     });
 
-    await check('List files at root with pagination shape', async () => {
+    await check('List files at root with pagination shape, Cache-Control, and preview URLs', async () => {
+        const imgIntentRes = await fetch(`${base}/clients/${client._id}/uploads`, {
+            method: 'POST',
+            headers: auth(trainer),
+            body: JSON.stringify({ fileName: 'avatar.jpg', mimeType: 'image/jpeg', size: 8 }),
+        });
+        assert.equal(imgIntentRes.status, 201);
+        const imgIntent = (await imgIntentRes.json()).data;
+        assert.equal(Object.hasOwn(imgIntent.file, 'previewUrl'), false);
+
+        const imgAttempt = await UploadAttempt.findOne({ file: imgIntent.file.id });
+        objectStore.set(imgAttempt.stagingKey, {
+            contentType: 'image/jpeg', size: 8, etag: '"img-stage"',
+            metadata: { 'upload-attempt-id': imgAttempt.uploadAttemptId },
+        });
+        const imgConfirmRes = await fetch(`${base}/clients/${client._id}/uploads/${imgIntent.file.id}/confirm`, {
+            method: 'POST',
+            headers: auth(trainer),
+            body: '{}',
+        });
+        assert.equal(imgConfirmRes.status, 200);
+        const imgConfirm = (await imgConfirmRes.json()).data;
+        assert.equal(Object.hasOwn(imgConfirm.file, 'previewUrl'), false);
+
         const response = await fetch(`${base}/clients/${client._id}/files?limit=10`, { headers: auth(trainer) });
         assert.equal(response.status, 200);
+        assert.equal(response.headers.get('cache-control'), 'private, no-store');
         const body = (await response.json()).data;
         assert.ok(Array.isArray(body.files));
-        assert.ok(body.files.length >= 1);
+        assert.equal(body.files.length, 2);
         assert.equal(body.pagination.page, 1);
         assert.equal('storageKey' in body.files[0], false);
+        assert.equal('storageKey' in body.files[1], false);
+
+        const listedImg = body.files.find((f) => f.id === imgIntent.file.id);
+        const listedDoc = body.files.find((f) => f.category === 'document');
+        assert.ok(listedImg.previewUrl.includes('mock.example/download'));
+        assert.ok(listedImg.previewUrlExpiresAt);
+        assert.equal(listedDoc.previewUrl, null);
+        assert.equal(listedDoc.previewUrlExpiresAt, null);
     });
 
     await check('Download URL success and response shape', async () => {
@@ -279,6 +320,7 @@ try {
 } catch (error) {
     await check('suite bootstrap', async () => { throw error; });
 } finally {
+    Object.assign(config.r2, originalR2Config);
     if (server) await new Promise((resolve) => server.close(resolve));
     if (mongoose.connection.readyState === 1) {
         await mongoose.connection.dropDatabase().catch(() => {});

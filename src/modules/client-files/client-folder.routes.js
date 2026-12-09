@@ -19,11 +19,12 @@ import {
     validateConfirmClientUploadBody,
     validateCreateClientUploadBody,
 } from './client-upload.validator.js';
-import { createDownloadUrl, listFiles } from './client-file.controller.js';
+import { createDownloadUrl, deleteFile, listFiles, moveFile } from './client-file.controller.js';
 import {
     validateClientFileParams,
     validateClientFileResourceParams,
     validateListClientFilesQuery,
+    validateMoveClientFileBody,
 } from './client-file.validator.js';
 
 const router = express.Router();
@@ -53,6 +54,17 @@ router.get(
     '/clients/:clientId/files/:fileId/download-url',
     validateParams(validateClientFileResourceParams),
     createDownloadUrl
+);
+router.patch(
+    '/clients/:clientId/files/:fileId',
+    validateParams(validateClientFileResourceParams),
+    validate(validateMoveClientFileBody),
+    moveFile
+);
+router.delete(
+    '/clients/:clientId/files/:fileId',
+    validateParams(validateClientFileResourceParams),
+    deleteFile
 );
 
 router.get(
