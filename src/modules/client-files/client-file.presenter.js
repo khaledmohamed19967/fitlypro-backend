@@ -13,4 +13,22 @@ export const toPublicClientFile = (file) => ({
     ...(file.uploadExpiresAt ? { uploadExpiresAt: file.uploadExpiresAt } : {}),
 });
 
-export default { toPublicClientFile };
+const fallbackUploadState = (file) => {
+    if (file?.status === 'uploaded') return 'uploaded';
+    if (file?.status === 'failed') return 'failed';
+    const expiryMs = file?.uploadExpiresAt ? new Date(file.uploadExpiresAt).getTime() : NaN;
+    if (Number.isFinite(expiryMs) && expiryMs <= Date.now()) {
+        return 'expired';
+    }
+    return 'intent_open';
+};
+
+/** Client-facing file list item with ephemeral preview URL fields and derived uploadState (never exposes internal keys). */
+export const toPublicClientFileListItem = (file, preview = null, uploadState = null) => ({
+    ...toPublicClientFile(file),
+    uploadState: uploadState ?? fallbackUploadState(file),
+    previewUrl: preview?.previewUrl ?? preview?.url ?? null,
+    previewUrlExpiresAt: preview?.previewUrlExpiresAt ?? preview?.expiresAt ?? null,
+});
+
+export default { toPublicClientFile, toPublicClientFileListItem };

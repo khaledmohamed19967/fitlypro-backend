@@ -18,3 +18,7 @@ export const validateListClientFilesQuery = Joi.object({
     limit: Joi.number().integer().min(1).max(100).default(50),
     status: Joi.string().valid(...CLIENT_FILE_STATUSES),
 }).unknown(false);
+
+export const validateMoveClientFileBody = Joi.object({
+    folderId: objectId.allow(null).required(),
+}).unknown(false);
