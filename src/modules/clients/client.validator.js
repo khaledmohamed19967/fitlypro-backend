@@ -326,6 +326,7 @@ export const validateUpdateClient = Joi.object({
     ...healthUserFieldsSchema,
     ...nutritionRestrictionFieldsSchema,
     ...subscriptionSnapshotForbidden,
+    avatarUploadId: avatarUploadIdSchema.allow(null).optional(),
 })
     .min(1)
     .custom((value, helpers) => {

@@ -651,7 +651,36 @@ const updateClient = async (clientId, updateData, trainerId = null) => {
 
     await applyInjuryUpdates(client, updateData);
     applyAllowlistedUserUpdates(client, updateData, CLIENT_FULL_UPDATE_FIELDS);
-    await client.save();
+
+    const { avatarUploadId } = updateData;
+    let claimedAvatar = null;
+    if (avatarUploadId) {
+        claimedAvatar = await claimConfirmedAvatarUpload({
+            uploadId: avatarUploadId,
+            scope: AVATAR_UPLOAD_SCOPES.TRAINER_CLIENT_CREATE,
+            trainerId,
+        });
+        client.avatarKey = claimedAvatar.objectKey;
+    }
+
+    try {
+        await client.save();
+    } catch (err) {
+        if (claimedAvatar) {
+            await releaseClaimedAvatarUpload({
+                uploadId: claimedAvatar.uploadId,
+                claimedAt: claimedAvatar.consumedAt,
+            }).catch(() => {});
+        }
+        throw err;
+    }
+
+    if (claimedAvatar) {
+        await linkConsumedAvatarUpload({
+            uploadId: claimedAvatar.uploadId,
+            userId: client._id,
+        });
+    }
 
     await applyNutritionRestrictionUpdates(
         clientId,

@@ -73,8 +73,9 @@ Same request & `201` response contract as the trainer upload intent.
 
 Same `200` response contract as the trainer confirm endpoint.
 
-### 5. Attach on Create / Registration
+### 5. Attach on Create / Update / Registration
 - `POST /api/v1/clients`: optional `avatarUploadId` (UUID of a `confirmed` upload owned by `req.user.id` with scope `trainer_client_create`).
+- `PUT /api/v1/clients/:id`: optional `avatarUploadId` (UUID of a `confirmed` upload owned by `req.user.id` with scope `trainer_client_create`). Omitting `avatarUploadId` or passing `null` preserves the client's existing `avatarKey`.
 - `POST /api/v1/client-prospect-invitations/:token/register`: optional `avatarUploadId` (UUID of a `confirmed` upload scoped to the same invitation with scope `prospect_registration`). When the coach later approves `ClientRegistrationRequest`, `avatarKey` is copied to the created client `User`.
 
 ---

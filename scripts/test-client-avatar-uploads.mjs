@@ -714,6 +714,267 @@ try {
         const invite3After = await ClientProspectInvitation.findById(invite3.invitationId);
         assert.equal(invite3After.status, 'pending');
     });
+
+    const uploadAndConfirmTrainerAvatar = async (
+        token,
+        { fileName = 'edit-avatar.jpg', contentType = 'image/jpeg', bytes = VALID_JPEG_BYTES } = {}
+    ) => {
+        const intent = await apiJson('POST', '/clients/avatar-upload-intents', {
+            token,
+            body: { fileName, contentType, size: bytes.length },
+        });
+        assert.equal(intent.status, 201);
+        const { uploadId } = intent.json.data;
+        await putMockObject(uploadId, { contentType, size: bytes.length, bytes });
+        const confirm = await apiJson('POST', `/clients/avatar-upload-intents/${uploadId}/confirm`, {
+            token,
+        });
+        assert.equal(confirm.status, 200);
+        return uploadId;
+    };
+
+    await check('5. PUT /clients/:id persists new & replaced avatar, returns signed URL, and preserves existing avatar when omitted or null', async () => {
+        // Start with existing clientUser (no avatar initially)
+        const initialStored = await User.findById(clientUser._id).select('+avatarKey');
+        assert.equal(initialStored.avatarKey, null);
+
+        // 5a. Update client with a new confirmed JPEG avatar alongside personal fields
+        const firstUploadId = await uploadAndConfirmTrainerAvatar(tokenA, {
+            fileName: 'first-edit.jpg',
+            contentType: 'image/jpeg',
+            bytes: VALID_JPEG_BYTES,
+        });
+        const firstUpdate = await apiJson('PUT', `/clients/${clientUser._id}`, {
+            token: tokenA,
+            body: {
+                firstName: 'Edited',
+                currentWeight: 79,
+                avatarUploadId: firstUploadId,
+            },
+        });
+        assert.equal(firstUpdate.status, 200);
+        assert.equal(firstUpdate.json.data.firstName, 'Edited');
+        assert.equal(firstUpdate.json.data.currentWeight, 79);
+        assert.equal('avatarKey' in firstUpdate.json.data, false);
+        assert.ok(firstUpdate.json.data.avatarUrl);
+        assert.equal(firstUpdate.json.data.avatar, firstUpdate.json.data.avatarUrl);
+        assert.ok(firstUpdate.json.data.avatarUrlExpiresAt);
+        assert.ok(
+            firstUpdate.json.data.avatarUrl.includes(encodeURIComponent(firstUploadId)),
+            'Update response must sign the newly saved avatar key'
+        );
+
+        const expectedFirstKey = `profile-avatars/trainer/${trainerA._id}/${firstUploadId}.jpg`;
+        const storedAfterFirst = await User.findById(clientUser._id).select('+avatarKey');
+        assert.equal(storedAfterFirst.avatarKey, expectedFirstKey);
+
+        const firstUploadDoc = await AvatarUpload.findOne({ uploadId: firstUploadId });
+        assert.equal(firstUploadDoc.status, 'consumed');
+        assert.equal(String(firstUploadDoc.consumedByUserId), String(clientUser._id));
+
+        // GET /clients/:id matches update response contract
+        const detailAfterFirst = await apiJson('GET', `/clients/${clientUser._id}`, { token: tokenA });
+        assert.equal(detailAfterFirst.status, 200);
+        assert.ok(detailAfterFirst.json.data.avatarUrl.includes(encodeURIComponent(firstUploadId)));
+        assert.equal('avatarKey' in detailAfterFirst.json.data, false);
+
+        // 5b. Updating other profile fields WITHOUT avatarUploadId preserves existing avatar
+        const updateWithoutAvatar = await apiJson('PUT', `/clients/${clientUser._id}`, {
+            token: tokenA,
+            body: { lastName: 'StillHasAvatar' },
+        });
+        assert.equal(updateWithoutAvatar.status, 200);
+        assert.equal(updateWithoutAvatar.json.data.lastName, 'StillHasAvatar');
+        assert.ok(
+            updateWithoutAvatar.json.data.avatarUrl?.includes(encodeURIComponent(firstUploadId)),
+            'Existing avatarUrl must remain in update response when avatarUploadId is omitted'
+        );
+        const storedAfterOmitted = await User.findById(clientUser._id).select('+avatarKey');
+        assert.equal(storedAfterOmitted.avatarKey, expectedFirstKey);
+
+        // 5c. Updating other profile fields with avatarUploadId: null also preserves existing avatar
+        const updateWithNullAvatar = await apiJson('PUT', `/clients/${clientUser._id}`, {
+            token: tokenA,
+            body: { additionalNotes: 'keep avatar', avatarUploadId: null },
+        });
+        assert.equal(updateWithNullAvatar.status, 200);
+        assert.equal(updateWithNullAvatar.json.data.additionalNotes, 'keep avatar');
+        assert.ok(
+            updateWithNullAvatar.json.data.avatarUrl?.includes(encodeURIComponent(firstUploadId)),
+            'Existing avatarUrl must remain when avatarUploadId is null'
+        );
+        const storedAfterNull = await User.findById(clientUser._id).select('+avatarKey');
+        assert.equal(storedAfterNull.avatarKey, expectedFirstKey);
+
+        // 5d. Explicitly replacing avatar (avatarUploadId-only payload) updates stored key & response
+        const secondUploadId = await uploadAndConfirmTrainerAvatar(tokenA, {
+            fileName: 'replacement.png',
+            contentType: 'image/png',
+            bytes: VALID_PNG_BYTES,
+        });
+        const replaceUpdate = await apiJson('PUT', `/clients/${clientUser._id}`, {
+            token: tokenA,
+            body: { avatarUploadId: secondUploadId },
+        });
+        assert.equal(replaceUpdate.status, 200);
+        assert.equal('avatarKey' in replaceUpdate.json.data, false);
+        assert.ok(
+            replaceUpdate.json.data.avatarUrl?.includes(encodeURIComponent(secondUploadId)),
+            'Replacement response must return the new avatar URL, not the previous one'
+        );
+        assert.equal(
+            replaceUpdate.json.data.avatarUrl.includes(encodeURIComponent(firstUploadId)),
+            false
+        );
+
+        const expectedSecondKey = `profile-avatars/trainer/${trainerA._id}/${secondUploadId}.png`;
+        const storedAfterReplace = await User.findById(clientUser._id).select('+avatarKey');
+        assert.equal(storedAfterReplace.avatarKey, expectedSecondKey);
+
+        const secondUploadDoc = await AvatarUpload.findOne({ uploadId: secondUploadId });
+        assert.equal(secondUploadDoc.status, 'consumed');
+        assert.equal(String(secondUploadDoc.consumedByUserId), String(clientUser._id));
+    });
+
+    await check('6. PUT /clients/:id avatar validation, single-consumption, and failure preservation', async () => {
+        const beforeUser = await User.findById(clientUser._id).select('+avatarKey');
+        const currentKey = beforeUser.avatarKey;
+        assert.ok(currentKey, 'Expected clientUser to have an existing avatarKey from check 5');
+
+        // Invalid avatarUploadId formats rejected 400 by Joi
+        for (const badValue of ['', 'not-a-uuid', 'https://example.com/avatar.jpg', 12345]) {
+            const badRes = await apiJson('PUT', `/clients/${clientUser._id}`, {
+                token: tokenA,
+                body: { firstName: 'ShouldFail', avatarUploadId: badValue },
+            });
+            assert.equal(badRes.status, 400, `Expected 400 for invalid avatarUploadId=${JSON.stringify(badValue)}`);
+        }
+
+        // Unknown UUID rejected 404
+        const unknownRes = await apiJson('PUT', `/clients/${clientUser._id}`, {
+            token: tokenA,
+            body: { avatarUploadId: crypto.randomUUID() },
+        });
+        assert.equal(unknownRes.status, 404);
+
+        // Unconfirmed upload rejected 409
+        const pendingIntent = await apiJson('POST', '/clients/avatar-upload-intents', {
+            token: tokenA,
+            body: { fileName: 'pending.jpg', contentType: 'image/jpeg', size: VALID_JPEG_BYTES.length },
+        });
+        assert.equal(pendingIntent.status, 201);
+        const pendingRes = await apiJson('PUT', `/clients/${clientUser._id}`, {
+            token: tokenA,
+            body: { avatarUploadId: pendingIntent.json.data.uploadId },
+        });
+        assert.equal(pendingRes.status, 409);
+
+        // Direct avatarKey/avatarUrl injection is stripped and cannot overwrite stored avatarKey
+        const rawOnlyRes = await apiJson('PUT', `/clients/${clientUser._id}`, {
+            token: tokenA,
+            body: { avatarKey: `profile-avatars/trainer/${trainerA._id}/${crypto.randomUUID()}.jpg` },
+        });
+        assert.equal(rawOnlyRes.status, 400);
+
+        // Failed validation on another field (invalid injuryAreaOptionIds) leaves confirmed upload unconsumed
+        const reusableUploadId = await uploadAndConfirmTrainerAvatar(tokenA, {
+            fileName: 'reusable-after-fail.jpg',
+        });
+        const failedUpdate = await apiJson('PUT', `/clients/${clientUser._id}`, {
+            token: tokenA,
+            body: {
+                avatarUploadId: reusableUploadId,
+                injuryAreaOptionIds: [new mongoose.Types.ObjectId().toString()],
+            },
+        });
+        assert.equal(failedUpdate.status, 400);
+        const uploadAfterFail = await AvatarUpload.findOne({ uploadId: reusableUploadId });
+        assert.equal(uploadAfterFail.status, 'confirmed');
+        assert.equal(uploadAfterFail.consumedAt, null);
+
+        // Already-consumed upload cannot be reused in another PUT /clients/:id
+        const okReuse = await apiJson('PUT', `/clients/${clientUser._id}`, {
+            token: tokenA,
+            body: { avatarUploadId: reusableUploadId },
+        });
+        assert.equal(okReuse.status, 200);
+        const secondUse = await apiJson('PUT', `/clients/${clientUser._id}`, {
+            token: tokenA,
+            body: { avatarUploadId: reusableUploadId },
+        });
+        assert.equal(secondUse.status, 409);
+    });
+
+    await check('7. PUT /clients/:id enforces authorization and upload ownership isolation', async () => {
+        const beforeUser = await User.findById(clientUser._id).select('+avatarKey');
+        const originalKey = beforeUser.avatarKey;
+
+        const trainerBUploadId = await uploadAndConfirmTrainerAvatar(tokenB, {
+            fileName: 'trainer-b.jpg',
+        });
+
+        // Unauthenticated request -> 401
+        const unauthRes = await apiJson('PUT', `/clients/${clientUser._id}`, {
+            body: { avatarUploadId: trainerBUploadId },
+        });
+        assert.equal(unauthRes.status, 401);
+
+        // Client role cannot call PUT /clients/:id -> 403
+        const clientRoleRes = await apiJson('PUT', `/clients/${clientUser._id}`, {
+            token: clientToken,
+            body: { avatarUploadId: trainerBUploadId },
+        });
+        assert.equal(clientRoleRes.status, 403);
+
+        // Trainer B cannot update Trainer A's client profile image -> 403
+        const crossClientRes = await apiJson('PUT', `/clients/${clientUser._id}`, {
+            token: tokenB,
+            body: { avatarUploadId: trainerBUploadId },
+        });
+        assert.equal(crossClientRes.status, 403);
+
+        // Trainer B's upload was not consumed by the denied request
+        const trainerBUploadAfterDenied = await AvatarUpload.findOne({ uploadId: trainerBUploadId });
+        assert.equal(trainerBUploadAfterDenied.status, 'confirmed');
+
+        // Trainer A cannot attach Trainer B's upload to Trainer A's own client -> 403
+        const crossUploadRes = await apiJson('PUT', `/clients/${clientUser._id}`, {
+            token: tokenA,
+            body: { avatarUploadId: trainerBUploadId },
+        });
+        assert.equal(crossUploadRes.status, 403);
+
+        // Trainer A cannot attach a prospect-scoped upload via PUT /clients/:id -> 403
+        const inviteForEdit = await createInvite(tokenA, 'EditScope');
+        const prospectIntent = await apiJson(
+            'POST',
+            `/client-prospect-invitations/${inviteForEdit.token}/avatar-upload-intents`,
+            { body: { fileName: 'prospect.jpg', contentType: 'image/jpeg', size: VALID_JPEG_BYTES.length } }
+        );
+        assert.equal(prospectIntent.status, 201);
+        const prospectEditUploadId = prospectIntent.json.data.uploadId;
+        await putMockObject(prospectEditUploadId, {
+            contentType: 'image/jpeg',
+            size: VALID_JPEG_BYTES.length,
+            bytes: VALID_JPEG_BYTES,
+        });
+        assert.equal(
+            (await apiJson(
+                'POST',
+                `/client-prospect-invitations/${inviteForEdit.token}/avatar-upload-intents/${prospectEditUploadId}/confirm`
+            )).status,
+            200
+        );
+        const crossScopeRes = await apiJson('PUT', `/clients/${clientUser._id}`, {
+            token: tokenA,
+            body: { avatarUploadId: prospectEditUploadId },
+        });
+        assert.equal(crossScopeRes.status, 403);
+
+        // Confirm client's avatarKey was never modified by any unauthorized attempt
+        const afterUser = await User.findById(clientUser._id).select('+avatarKey');
+        assert.equal(afterUser.avatarKey, originalKey);
+    });
 } finally {
     Object.assign(config.r2, originalR2Config);
     r2Storage.generatePresignedAvatarPutUrl = originalR2.generatePresignedAvatarPutUrl;
