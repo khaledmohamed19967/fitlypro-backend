@@ -129,16 +129,13 @@ const assertPermanentOperationKey = (key, promotionOperationId) => {
     return match;
 };
 
-const generatePresignedStagingPutUrl = async (
-    { trainerId, clientId, uploadAttemptId, contentType, expiresIn } = {},
+const signConditionalPutUrl = async (
+    { key, uploadAttemptId, contentType, expiresIn } = {},
     dependencies = {}
 ) => {
-    assertScopedId(uploadAttemptId, 'upload attempt ID');
-    if (typeof trainerId !== 'string' || !/^[a-f0-9]{24}$/i.test(trainerId)) throw new ApiError(400, 'Invalid trainer ID');
-    if (typeof clientId !== 'string' || !/^[a-f0-9]{24}$/i.test(clientId)) throw new ApiError(400, 'Invalid client ID');
-    assertContentType(contentType);
-    const key = `client-file-staging/${trainerId}/${clientId}/${uploadAttemptId}`;
     assertKey(key);
+    assertScopedId(uploadAttemptId, 'upload attempt ID');
+    assertContentType(contentType);
     const expiration = resolveExpiration(expiresIn);
     const metadataHeader = 'x-amz-meta-upload-attempt-id';
     const headers = {
@@ -183,6 +180,48 @@ const generatePresignedStagingPutUrl = async (
     }
 };
 
+const generatePresignedStagingPutUrl = async (
+    { trainerId, clientId, uploadAttemptId, contentType, expiresIn } = {},
+    dependencies = {}
+) => {
+    assertScopedId(uploadAttemptId, 'upload attempt ID');
+    if (typeof trainerId !== 'string' || !/^[a-f0-9]{24}$/i.test(trainerId)) throw new ApiError(400, 'Invalid trainer ID');
+    if (typeof clientId !== 'string' || !/^[a-f0-9]{24}$/i.test(clientId)) throw new ApiError(400, 'Invalid client ID');
+    const key = `client-file-staging/${trainerId}/${clientId}/${uploadAttemptId}`;
+    return signConditionalPutUrl(
+        { key, uploadAttemptId, contentType, expiresIn },
+        dependencies
+    );
+};
+
+const generatePresignedAvatarPutUrl = async (
+    { key, uploadId, contentType, expiresIn } = {},
+    dependencies = {}
+) => {
+    assertKey(key);
+    if (!key.startsWith('profile-avatars/')) {
+        throw new ApiError(400, 'Invalid avatar object key namespace');
+    }
+    return signConditionalPutUrl(
+        { key, uploadAttemptId: uploadId, contentType, expiresIn },
+        dependencies
+    );
+};
+
+const generatePresignedBodyPhotoPutUrl = async (
+    { key, uploadId, contentType, expiresIn } = {},
+    dependencies = {}
+) => {
+    assertKey(key);
+    if (!key.startsWith('prospect-body-photos/')) {
+        throw new ApiError(400, 'Invalid body photo object key namespace');
+    }
+    return signConditionalPutUrl(
+        { key, uploadAttemptId: uploadId, contentType, expiresIn },
+        dependencies
+    );
+};
+
 const generatePresignedGetUrl = async ({ key, expiresIn } = {}, dependencies = {}) => {
     assertKey(key);
     const expiration = resolveExpiration(expiresIn);
@@ -204,6 +243,49 @@ const generatePresignedGetUrl = async ({ key, expiresIn } = {}, dependencies = {
     }
 };
 
+const bodyToBuffer = async (body) => {
+    if (!body) return Buffer.alloc(0);
+    if (Buffer.isBuffer(body)) return body;
+    if (body instanceof Uint8Array) return Buffer.from(body);
+    if (typeof body.transformToByteArray === 'function') {
+        const arr = await body.transformToByteArray();
+        return Buffer.from(arr);
+    }
+    if (typeof body[Symbol.asyncIterator] === 'function') {
+        const chunks = [];
+        for await (const chunk of body) {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        }
+        return Buffer.concat(chunks);
+    }
+    return Buffer.alloc(0);
+};
+
+const getObjectBytes = async ({ key, start = 0, end = 15 } = {}, dependencies = {}) => {
+    assertKey(key);
+    if (
+        !Number.isSafeInteger(start) ||
+        !Number.isSafeInteger(end) ||
+        start < 0 ||
+        end < start
+    ) {
+        throw new ApiError(400, 'Invalid byte range');
+    }
+    try {
+        const { client, bucketName } = getStorageDependencies(dependencies);
+        const result = await client.send(
+            new GetObjectCommand({
+                Bucket: bucketName,
+                Key: key,
+                Range: `bytes=${start}-${end}`,
+            })
+        );
+        return await bodyToBuffer(result.Body);
+    } catch (error) {
+        throw mapProviderError(error, 'object inspection');
+    }
+};
+
 const headObject = async ({ key } = {}, dependencies = {}) => {
     assertKey(key);
     try {
@@ -219,6 +301,48 @@ const headObject = async ({ key } = {}, dependencies = {}) => {
         };
     } catch (error) {
         throw mapProviderError(error, 'object inspection');
+    }
+};
+
+const copyObjectConditional = async (
+    { sourceKey, destinationKey, sourceEtag, contentType, metadata } = {},
+    dependencies = {}
+) => {
+    assertKey(sourceKey);
+    assertKey(destinationKey);
+    if (typeof sourceEtag !== 'string' || sourceEtag.length === 0) {
+        throw new ApiError(400, 'Invalid source ETag');
+    }
+    assertContentType(contentType);
+    try {
+        const { client, bucketName } = getStorageDependencies(dependencies);
+        const copySource = `/${bucketName}/${sourceKey.split('/').map(encodeURIComponent).join('/')}`;
+        const command = new CopyObjectCommand({
+            Bucket: bucketName,
+            Key: destinationKey,
+            CopySource: copySource,
+            CopySourceIfMatch: sourceEtag,
+            MetadataDirective: 'REPLACE',
+            Metadata: metadata,
+            ContentType: contentType,
+        });
+        // This Cloudflare-only condition must be attached before SigV4 signing.
+        // The promotion fails closed if the SDK cannot build and sign this header.
+        command.middlewareStack.add(
+            (next) => async (args) => {
+                if (!args.request?.headers) throw new Error('CopyObject request headers unavailable');
+                args.request.headers['cf-copy-destination-if-none-match'] = '*';
+                return next(args);
+            },
+            { step: 'build', name: 'r2CopyDestinationIfNoneMatch', priority: 'high' }
+        );
+        const result = await client.send(command);
+        return {
+            etag: result.CopyObjectResult?.ETag ?? null,
+            lastModified: result.CopyObjectResult?.LastModified ?? null,
+        };
+    } catch (error) {
+        throw mapProviderError(error, 'conditional promotion copy');
     }
 };
 
@@ -252,33 +376,65 @@ const copyObjectForPromotion = async ({
         'promotion-operation-id': promotionOperationId,
         'file-id': fileId,
     };
-    try {
-        const { client, bucketName } = getStorageDependencies(dependencies);
-        const copySource = `/${bucketName}/${sourceKey.split('/').map(encodeURIComponent).join('/')}`;
-        const command = new CopyObjectCommand({
-            Bucket: bucketName,
-            Key: destinationKey,
-            CopySource: copySource,
-            CopySourceIfMatch: sourceEtag,
-            MetadataDirective: 'REPLACE',
-            Metadata: expectedMetadata,
-            ContentType: contentType,
-        });
-        // This Cloudflare-only condition must be attached before SigV4 signing.
-        // The promotion fails closed if the SDK cannot build and sign this header.
-        command.middlewareStack.add(
-            (next) => async (args) => {
-                if (!args.request?.headers) throw new Error('CopyObject request headers unavailable');
-                args.request.headers['cf-copy-destination-if-none-match'] = '*';
-                return next(args);
-            },
-            { step: 'build', name: 'r2CopyDestinationIfNoneMatch', priority: 'high' }
-        );
-        const result = await client.send(command);
-        return { etag: result.CopyObjectResult?.ETag ?? null, lastModified: result.CopyObjectResult?.LastModified ?? null };
-    } catch (error) {
-        throw mapProviderError(error, 'conditional promotion copy');
+    return copyObjectConditional(
+        {
+            sourceKey,
+            destinationKey,
+            sourceEtag,
+            contentType,
+            metadata: expectedMetadata,
+        },
+        dependencies
+    );
+};
+
+const copyBodyPhotoForPromotion = async ({
+    sourceKey,
+    destinationKey,
+    sourceEtag,
+    uploadId,
+    promotionOperationId,
+    trainerId,
+    clientId,
+    fileId,
+    photoType,
+    contentType,
+} = {}, dependencies = {}) => {
+    assertKey(sourceKey);
+    assertKey(destinationKey);
+    assertScopedId(uploadId, 'upload ID');
+    assertScopedId(promotionOperationId, 'promotion operation ID');
+    if (typeof trainerId !== 'string' || !/^[a-f0-9]{24}$/i.test(trainerId)) throw new ApiError(400, 'Invalid trainer ID');
+    if (typeof clientId !== 'string' || !/^[a-f0-9]{24}$/i.test(clientId)) throw new ApiError(400, 'Invalid client ID');
+    if (typeof fileId !== 'string' || !/^[a-f0-9]{24}$/i.test(fileId)) throw new ApiError(400, 'Invalid file ID');
+    if (!['front', 'back', 'side'].includes(photoType)) throw new ApiError(400, 'Invalid photo type');
+    if (!sourceKey.startsWith('prospect-body-photos/')) {
+        throw new ApiError(400, 'Invalid prospect body photo source key');
     }
+    const destinationMatch = assertPermanentOperationKey(destinationKey, promotionOperationId);
+    if (
+        destinationMatch[1].toLowerCase() !== trainerId.toLowerCase() ||
+        destinationMatch[2].toLowerCase() !== clientId.toLowerCase() ||
+        destinationMatch[3].toLowerCase() !== fileId.toLowerCase()
+    ) {
+        throw new ApiError(400, 'Invalid permanent ClientFile key scope');
+    }
+    return copyObjectConditional(
+        {
+            sourceKey,
+            destinationKey,
+            sourceEtag,
+            contentType,
+            metadata: {
+                'object-type': 'promoted-file',
+                'prospect-body-photo-upload-id': uploadId,
+                'promotion-operation-id': promotionOperationId,
+                'file-id': fileId,
+                'photo-type': photoType,
+            },
+        },
+        dependencies
+    );
 };
 
 const putDeletionTombstone = async ({ key, deletionOperationId, promotionOperationId, uploadAttemptId = null } = {}, dependencies = {}) => {
@@ -386,9 +542,13 @@ const deleteObjects = async ({ keys } = {}, dependencies = {}) => {
 export {
     generatePresignedPutUrl,
     generatePresignedStagingPutUrl,
+    generatePresignedAvatarPutUrl,
+    generatePresignedBodyPhotoPutUrl,
     generatePresignedGetUrl,
     headObject,
+    getObjectBytes,
     copyObjectForPromotion,
+    copyBodyPhotoForPromotion,
     putDeletionTombstone,
     deleteObject,
     deleteObjects,
@@ -397,9 +557,13 @@ export {
 export default {
     generatePresignedPutUrl,
     generatePresignedStagingPutUrl,
+    generatePresignedAvatarPutUrl,
+    generatePresignedBodyPhotoPutUrl,
     generatePresignedGetUrl,
     headObject,
+    getObjectBytes,
     copyObjectForPromotion,
+    copyBodyPhotoForPromotion,
     putDeletionTombstone,
     deleteObject,
     deleteObjects,

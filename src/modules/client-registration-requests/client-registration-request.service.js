@@ -34,6 +34,15 @@ import {
     escapePhoneSearchRegex,
     toPhoneResponseFields,
 } from '../../utils/phone.js';
+import {
+    attachSignedAvatarToProfile,
+    attachSignedAvatarsToProfiles,
+} from '../avatars/avatar-upload.service.js';
+import {
+    formatRegistrationRequestBodyPhotos,
+    promoteRegistrationBodyPhotosToClientFiles,
+    rejectAndCleanupRegistrationBodyPhotos,
+} from '../prospect-body-photos/prospect-body-photo.service.js';
 
 const escapeRegex = escapePhoneSearchRegex;
 
@@ -121,7 +130,9 @@ const loadOwnedRequest = async (requestId, trainerId) => {
         throw new ApiError(400, 'Invalid trainer ID');
     }
 
-    const request = await ClientRegistrationRequest.findById(requestId);
+    const request = await ClientRegistrationRequest.findById(requestId).select(
+        '+avatarKey +bodyPhotos.front.objectKey +bodyPhotos.back.objectKey +bodyPhotos.side.objectKey'
+    );
     if (!request) {
         throw new ApiError(404, 'Registration request not found');
     }
@@ -233,6 +244,7 @@ const buildApprovedClientData = (request) => {
         joinedCoachAt: new Date(),
         isActive: true,
         registrationRequestId: request._id,
+        avatarKey: request.avatarKey ?? null,
         primaryFitnessGoal: request.primaryFitnessGoal,
     };
 
@@ -668,17 +680,18 @@ const persistCreatedUserId = async (requestId, userId) => {
     );
 };
 
-const toApprovalResponse = (request, user, invitation) => ({
+const toApprovalResponse = (request, user, invitation, bodyPhotos = null) => ({
     registrationRequestId: String(request._id),
     approvalStatus: CLIENT_REGISTRATION_REQUEST_STATUS.APPROVED,
     clientId: String(user._id),
     invitation,
+    ...(bodyPhotos ? { bodyPhotos } : {}),
 });
 
 /**
  * Finish an approved request: one client, nutrition only when needed,
- * optional subscription via Subscription Service, then invitation.
- * Safe to call again after a crash or a failed invitation.
+ * optional subscription via Subscription Service, body photos -> Client Files, then invitation.
+ * Safe to call again after a crash, R2 promotion failure, or a failed invitation.
  *
  * @param {import('mongoose').Document} request
  */
@@ -688,11 +701,16 @@ const provisionApprovedRequest = async (request) => {
     await ensureClientSubscription(request, user, createdInThisCall);
     await persistCreatedUserId(request._id, user._id);
 
+    const bodyPhotos = await promoteRegistrationBodyPhotosToClientFiles({
+        request,
+        user,
+    });
+
     // Reload so invitation claim fields are current after concurrent approvals.
     const freshRequest =
-        (await ClientRegistrationRequest.findById(request._id)) || request;
+        (await ClientRegistrationRequest.findById(request._id).select('+avatarKey')) || request;
     const invitation = await ensurePasswordInvitation(freshRequest, user);
-    return toApprovalResponse(freshRequest, user, invitation);
+    return toApprovalResponse(freshRequest, user, invitation, bodyPhotos);
 };
 
 /**
@@ -733,7 +751,7 @@ const approve = async (requestId, trainerId) => {
             },
         },
         { new: true }
-    );
+    ).select('+avatarKey');
 
     if (!claimed) {
         const fresh = await loadOwnedRequest(requestId, trainerId);
@@ -802,6 +820,8 @@ const reject = async (requestId, trainerId, body = {}) => {
         }
         throw new ApiError(409, 'Registration request could not be rejected');
     }
+
+    await rejectAndCleanupRegistrationBodyPhotos(rejected._id).catch(() => {});
 
     return {
         registrationRequestId: String(rejected._id),
@@ -938,6 +958,9 @@ const mapListItem = (doc, invitationById, now) => {
         createdAt: toIsoDate(doc.createdAt),
         reviewedAt: toIsoDate(doc.reviewedAt),
         clientId: toIdString(doc.createdUserId),
+        avatar: null,
+        avatarUrl: null,
+        avatarUrlExpiresAt: null,
         passwordInvitation: toListInvitationSummary(invitationSummary),
     };
 };
@@ -965,46 +988,52 @@ const mapDetailItem = async (doc, invitation) => {
 
     const invitationSummary = derivePasswordInvitationSummary(invitation);
 
-    return {
-        id: String(doc._id),
-        firstName: doc.firstName,
-        lastName: doc.lastName,
-        email: doc.email,
-        ...toPhoneResponseFields(doc),
-        dateOfBirth: toIsoDate(doc.dateOfBirth),
-        gender: doc.gender ?? null,
-        primaryFitnessGoal: doc.primaryFitnessGoal,
-        currentWeight: doc.currentWeight ?? null,
-        targetWeight: doc.targetWeight ?? null,
-        height: doc.height ?? null,
-        experienceLevel: doc.experienceLevel ?? null,
-        programType: doc.programType ?? null,
-        sessionsPerWeek: doc.sessionsPerWeek ?? null,
-        startDate: toIsoDate(doc.startDate),
-        packageDuration: doc.packageDuration ?? null,
-        endDate: toIsoDate(doc.endDate),
-        additionalNotes: doc.additionalNotes ?? null,
-        medicalConditions: doc.medicalConditions ?? null,
-        injuries: doc.injuries ?? null,
-        injuryDetails: doc.injuryDetails ?? null,
-        injuryAreaOptionIds,
-        injuryAreaOptions: mapOrderedHealthOptions(injuryAreaOptionIds, optionMap),
-        allergyOptionIds,
-        allergyOptions: mapOrderedHealthOptions(allergyOptionIds, optionMap),
-        dietaryRestrictionOptionIds,
-        dietaryRestrictionOptions: mapOrderedHealthOptions(
+    const bodyPhotos = await formatRegistrationRequestBodyPhotos(doc);
+
+    return attachSignedAvatarToProfile(
+        {
+            id: String(doc._id),
+            firstName: doc.firstName,
+            lastName: doc.lastName,
+            email: doc.email,
+            ...toPhoneResponseFields(doc),
+            dateOfBirth: toIsoDate(doc.dateOfBirth),
+            gender: doc.gender ?? null,
+            primaryFitnessGoal: doc.primaryFitnessGoal,
+            currentWeight: doc.currentWeight ?? null,
+            targetWeight: doc.targetWeight ?? null,
+            height: doc.height ?? null,
+            experienceLevel: doc.experienceLevel ?? null,
+            programType: doc.programType ?? null,
+            sessionsPerWeek: doc.sessionsPerWeek ?? null,
+            startDate: toIsoDate(doc.startDate),
+            packageDuration: doc.packageDuration ?? null,
+            endDate: toIsoDate(doc.endDate),
+            additionalNotes: doc.additionalNotes ?? null,
+            medicalConditions: doc.medicalConditions ?? null,
+            injuries: doc.injuries ?? null,
+            injuryDetails: doc.injuryDetails ?? null,
+            injuryAreaOptionIds,
+            injuryAreaOptions: mapOrderedHealthOptions(injuryAreaOptionIds, optionMap),
+            allergyOptionIds,
+            allergyOptions: mapOrderedHealthOptions(allergyOptionIds, optionMap),
             dietaryRestrictionOptionIds,
-            optionMap
-        ),
-        approvalStatus: doc.approvalStatus,
-        reviewedAt: toIsoDate(doc.reviewedAt),
-        reviewedBy: toIdString(doc.reviewedBy),
-        rejectionReason: doc.rejectionReason ?? null,
-        clientId: toIdString(doc.createdUserId),
-        createdAt: toIsoDate(doc.createdAt),
-        updatedAt: toIsoDate(doc.updatedAt),
-        passwordInvitation: toDetailInvitationSummary(invitationSummary),
-    };
+            dietaryRestrictionOptions: mapOrderedHealthOptions(
+                dietaryRestrictionOptionIds,
+                optionMap
+            ),
+            bodyPhotos,
+            approvalStatus: doc.approvalStatus,
+            reviewedAt: toIsoDate(doc.reviewedAt),
+            reviewedBy: toIdString(doc.reviewedBy),
+            rejectionReason: doc.rejectionReason ?? null,
+            clientId: toIdString(doc.createdUserId),
+            createdAt: toIsoDate(doc.createdAt),
+            updatedAt: toIsoDate(doc.updatedAt),
+            passwordInvitation: toDetailInvitationSummary(invitationSummary),
+        },
+        doc.avatarKey ?? null
+    );
 };
 
 /**
@@ -1214,6 +1243,7 @@ const listAllWorkflowRecords = async (trainerId, query, now) => {
     const [requestCandidates, requestTotal, submittedInvitationIds] =
         await Promise.all([
             ClientRegistrationRequest.find(requestFilter)
+                .select('+avatarKey')
                 .sort(sort)
                 .limit(candidateLimit)
                 .lean(),
@@ -1266,12 +1296,24 @@ const listAllWorkflowRecords = async (trainerId, query, now) => {
     const invitationById = await loadInvitationsById(pageRequestDocs);
     const total = requestTotal + invitationTotal;
 
-    return {
-        requests: pageRecords.map((record) =>
-            record.recordType === REGISTRATION_LIST_RECORD_TYPE.PROSPECT_INVITATION
-                ? mapAwaitingFormListItem(record.doc)
-                : mapListItem(record.doc, invitationById, now)
+    const requestKeysById = new Map(
+        pageRequestDocs.map((doc) => [String(doc._id), doc.avatarKey ?? null])
+    );
+    const mappedRequests = pageRecords.map((record) =>
+        record.recordType === REGISTRATION_LIST_RECORD_TYPE.PROSPECT_INVITATION
+            ? mapAwaitingFormListItem(record.doc)
+            : mapListItem(record.doc, invitationById, now)
+    );
+    const signedRequestItems = await attachSignedAvatarsToProfiles(
+        mappedRequests.filter(
+            (item) => item.recordType === REGISTRATION_LIST_RECORD_TYPE.REGISTRATION_REQUEST
         ),
+        requestKeysById
+    );
+    const signedById = new Map(signedRequestItems.map((item) => [item.id, item]));
+
+    return {
+        requests: mappedRequests.map((item) => signedById.get(item.id) ?? item),
         pagination: buildPaginationMeta(page, limit, total),
     };
 };
@@ -1344,16 +1386,22 @@ const list = async (trainerId, query = {}) => {
             page: query.page,
             limit: query.limit,
             lean: true,
+            select: '+avatarKey',
         }),
         statsPromise,
     ]);
 
     const invitationById = await loadInvitationsById(docs);
+    const requestKeysById = new Map(
+        docs.map((doc) => [String(doc._id), doc.avatarKey ?? null])
+    );
+    const mapped = docs.map((doc) => mapListItem(doc, invitationById, now));
+    const requests = await attachSignedAvatarsToProfiles(mapped, requestKeysById);
 
     return {
         stats,
         workflowFilter,
-        requests: docs.map((doc) => mapListItem(doc, invitationById, now)),
+        requests,
         pagination,
     };
 };

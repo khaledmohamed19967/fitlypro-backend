@@ -4,6 +4,7 @@ import { checkEmailUnique, checkUserActive } from '../users/user.helpers.js';
 import { verifyPassword, findUserForAuth, findUserByIdWithPassword } from './auth.helpers.js';
 import { resolvePublicRegistrationRole } from './auth.registration-role.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { attachSignedAvatarToProfile } from '../avatars/avatar-upload.service.js';
 
 // =========================================================================
 // Service Methods
@@ -58,9 +59,13 @@ const login = async (email, password) => {
 
     // 4. Generate token
     const token = user.generateAuthToken();
+    const publicUser = await attachSignedAvatarToProfile(
+        user.getPublicProfile(),
+        user.avatarKey
+    );
 
     return {
-        user: user.getPublicProfile(),
+        user: publicUser,
         token,
     };
 };
@@ -69,11 +74,11 @@ const login = async (email, password) => {
  * Get current user profile
  */
 const getProfile = async (userId) => {
-    const user = await userService.getUserById(userId);
+    const user = await User.findById(userId).select('+avatarKey -__v');
     if (!user) {
         throw new ApiError(404, 'User not found');
     }
-    return user.getPublicProfile();
+    return attachSignedAvatarToProfile(user.getPublicProfile(), user.avatarKey);
 };
 
 /**
@@ -106,7 +111,7 @@ const updateProfile = async (userId, updateData) => {
         await checkEmailUnique(updateData.email, userId);
     }
 
-    const user = await User.findById(userId);
+    const user = await User.findById(userId).select('+avatarKey');
     if (!user) {
         throw new ApiError(404, 'User not found');
     }
@@ -132,7 +137,7 @@ const updateProfile = async (userId, updateData) => {
     }
     await user.save();
 
-    return user.getPublicProfile();
+    return attachSignedAvatarToProfile(user.getPublicProfile(), user.avatarKey);
 };
 
 /**

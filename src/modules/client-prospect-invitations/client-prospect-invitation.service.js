@@ -12,6 +12,25 @@ import ClientRegistrationRequest from '../client-registration-requests/client-re
 import { CLIENT_REGISTRATION_REQUEST_STATUS } from '../client-registration-requests/client-registration-request.constants.js';
 import { validateHealthOptionIdsForCategory } from '../health-reference/health-reference.helpers.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { AVATAR_UPLOAD_SCOPES } from '../avatars/avatar-upload.constants.js';
+import {
+    assertAvatarUploadConsumable,
+    claimConfirmedAvatarUpload,
+    confirmAvatarUpload,
+    createProspectAvatarUploadIntent as createProspectAvatarIntentRecord,
+    linkConsumedAvatarUpload,
+    releaseClaimedAvatarUpload,
+} from '../avatars/avatar-upload.service.js';
+import {
+    assertBodyPhotosConsumableForInvitation,
+    buildRegistrationBodyPhotosSnapshot,
+    claimBodyPhotosForRegistration,
+    cleanupRevokedInvitationBodyPhotos,
+    confirmBodyPhotoUpload as confirmProspectBodyPhotoRecord,
+    createBodyPhotoUploadIntent as createProspectBodyPhotoIntentRecord,
+    linkClaimedBodyPhotosToRequest,
+    releaseClaimedBodyPhotos,
+} from '../prospect-body-photos/prospect-body-photo.service.js';
 import {
     assertNormalizedPhone,
     isLegacyDigitsOnlyPhone,
@@ -91,19 +110,30 @@ const createProspectInvitation = async (payload, trainerId) => {
 
     // Exact phone match only (E.164 or legacy digits). No cross-format national-digit matching.
     if (phone) {
-        await ClientProspectInvitation.updateMany(
-            {
-                trainerId,
-                phone,
-                status: CLIENT_PROSPECT_INVITATION_STATUS.PENDING,
-            },
-            {
-                $set: {
-                    status: CLIENT_PROSPECT_INVITATION_STATUS.REVOKED,
-                    revokedAt: new Date(),
+        const revocable = await ClientProspectInvitation.find({
+            trainerId,
+            phone,
+            status: CLIENT_PROSPECT_INVITATION_STATUS.PENDING,
+        }).select('_id');
+        if (revocable.length > 0) {
+            await ClientProspectInvitation.updateMany(
+                {
+                    _id: { $in: revocable.map((doc) => doc._id) },
+                    status: CLIENT_PROSPECT_INVITATION_STATUS.PENDING,
                 },
-            },
-        );
+                {
+                    $set: {
+                        status: CLIENT_PROSPECT_INVITATION_STATUS.REVOKED,
+                        revokedAt: new Date(),
+                    },
+                }
+            );
+            await Promise.all(
+                revocable.map((doc) =>
+                    cleanupRevokedInvitationBodyPhotos(doc._id).catch(() => {})
+                )
+            );
+        }
     }
 
     const rawToken = generateInvitationToken();
@@ -225,6 +255,52 @@ const previewProspectInvitation = async (rawToken) => {
     };
 };
 
+const createProspectAvatarUploadIntent = async (rawToken, metadata) => {
+    const invitation = await findProspectInvitationByRawToken(rawToken);
+    assertProspectInvitationUsable(invitation);
+
+    return createProspectAvatarIntentRecord({
+        invitation,
+        fileName: metadata.fileName,
+        contentType: metadata.contentType,
+        size: metadata.size,
+    });
+};
+
+const confirmProspectAvatarUpload = async (rawToken, uploadId) => {
+    const invitation = await findProspectInvitationByRawToken(rawToken);
+    assertProspectInvitationUsable(invitation);
+
+    return confirmAvatarUpload({
+        uploadId,
+        scope: AVATAR_UPLOAD_SCOPES.PROSPECT_REGISTRATION,
+        invitationId: invitation._id,
+    });
+};
+
+const createProspectBodyPhotoUploadIntent = async (rawToken, metadata) => {
+    const invitation = await findProspectInvitationByRawToken(rawToken);
+    assertProspectInvitationUsable(invitation);
+
+    return createProspectBodyPhotoIntentRecord({
+        invitation,
+        photoType: metadata.photoType,
+        fileName: metadata.fileName,
+        contentType: metadata.contentType,
+        size: metadata.size,
+    });
+};
+
+const confirmProspectBodyPhotoUpload = async (rawToken, uploadId) => {
+    const invitation = await findProspectInvitationByRawToken(rawToken);
+    assertProspectInvitationUsable(invitation);
+
+    return confirmProspectBodyPhotoRecord({
+        invitation,
+        uploadId,
+    });
+};
+
 /**
  * Validate health reference option IDs (same rules as Add Client create).
  *
@@ -271,6 +347,24 @@ const registerFromProspectInvitation = async (rawToken, registrationData) => {
         throw new ApiError(400, 'Invalid invitation token');
     }
 
+    if (registrationData.avatarUploadId || registrationData.bodyPhotoUploadIds) {
+        const precheckedInvitation = await findProspectInvitationByRawToken(rawToken);
+        assertProspectInvitationUsable(precheckedInvitation);
+        if (registrationData.avatarUploadId) {
+            await assertAvatarUploadConsumable({
+                uploadId: registrationData.avatarUploadId,
+                scope: AVATAR_UPLOAD_SCOPES.PROSPECT_REGISTRATION,
+                invitationId: precheckedInvitation._id,
+            });
+        }
+        if (registrationData.bodyPhotoUploadIds) {
+            await assertBodyPhotosConsumableForInvitation({
+                invitationId: precheckedInvitation._id,
+                bodyPhotoUploadIds: registrationData.bodyPhotoUploadIds,
+            });
+        }
+    }
+
     const tokenHash = hashInvitationToken(rawToken.trim());
     const now = new Date();
 
@@ -295,8 +389,24 @@ const registerFromProspectInvitation = async (rawToken, registrationData) => {
         await throwUnusableProspectInvitationError(rawToken);
     }
 
+    let claimedAvatar = null;
+    let claimedBodyPhotos = [];
     try {
         const healthIds = await validateProspectHealthOptionIds(registrationData);
+
+        if (registrationData.avatarUploadId) {
+            claimedAvatar = await claimConfirmedAvatarUpload({
+                uploadId: registrationData.avatarUploadId,
+                scope: AVATAR_UPLOAD_SCOPES.PROSPECT_REGISTRATION,
+                invitationId: claimed._id,
+            });
+        }
+        if (registrationData.bodyPhotoUploadIds) {
+            claimedBodyPhotos = await claimBodyPhotosForRegistration({
+                invitationId: claimed._id,
+                bodyPhotoUploadIds: registrationData.bodyPhotoUploadIds,
+            });
+        }
 
         // Prefer structured/legacy phone from registration body when present; else copy invitation.
         const submittedPhone = pickPersistedPhoneFields(registrationData);
@@ -330,6 +440,8 @@ const registerFromProspectInvitation = async (rawToken, registrationData) => {
             phoneCountryCode: phoneFields.phoneCountryCode,
             dateOfBirth: registrationData.dateOfBirth,
             gender: registrationData.gender,
+            avatarKey: claimedAvatar?.objectKey ?? null,
+            bodyPhotos: buildRegistrationBodyPhotosSnapshot(claimedBodyPhotos),
             primaryFitnessGoal: registrationData.primaryFitnessGoal,
             currentWeight: registrationData.currentWeight,
             targetWeight: registrationData.targetWeight,
@@ -363,11 +475,33 @@ const registerFromProspectInvitation = async (rawToken, registrationData) => {
             rejectionReason: null,
         });
 
+        if (claimedAvatar) {
+            await linkConsumedAvatarUpload({
+                uploadId: claimedAvatar.uploadId,
+                registrationRequestId: requestDoc._id,
+            });
+        }
+        if (claimedBodyPhotos.length > 0) {
+            await linkClaimedBodyPhotosToRequest({
+                claimedUploads: claimedBodyPhotos,
+                registrationRequestId: requestDoc._id,
+            });
+        }
+
         return {
             registrationRequestId: requestDoc._id,
             approvalStatus: requestDoc.approvalStatus,
         };
     } catch (err) {
+        if (claimedAvatar) {
+            await releaseClaimedAvatarUpload({
+                uploadId: claimedAvatar.uploadId,
+                claimedAt: claimedAvatar.consumedAt,
+            }).catch(() => {});
+        }
+        if (claimedBodyPhotos.length > 0) {
+            await releaseClaimedBodyPhotos(claimedBodyPhotos).catch(() => {});
+        }
         // Restore pending so a failed submission can be retried with the same link
         await rollbackClaimedProspectInvitation(claimed._id);
 
@@ -456,6 +590,7 @@ const revokeProspectInvitation = async (invitationId, trainerId) => {
     ).select('_id status revokedAt');
 
     if (updated) {
+        await cleanupRevokedInvitationBodyPhotos(updated._id).catch(() => {});
         return {
             invitationId: String(updated._id),
             status: updated.status,
@@ -494,5 +629,9 @@ export default {
     reissueProspectInvitation,
     revokeProspectInvitation,
     previewProspectInvitation,
+    createProspectAvatarUploadIntent,
+    confirmProspectAvatarUpload,
+    createProspectBodyPhotoUploadIntent,
+    confirmProspectBodyPhotoUpload,
     registerFromProspectInvitation,
 };

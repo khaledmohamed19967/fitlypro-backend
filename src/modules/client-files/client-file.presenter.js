@@ -11,6 +11,7 @@ export const toPublicClientFile = (file) => ({
     createdAt: file.createdAt,
     updatedAt: file.updatedAt,
     ...(file.uploadExpiresAt ? { uploadExpiresAt: file.uploadExpiresAt } : {}),
+    ...(file.photoType ? { photoType: file.photoType } : {}),
 });
 
 const fallbackUploadState = (file) => {

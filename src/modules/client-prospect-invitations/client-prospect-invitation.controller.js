@@ -88,3 +88,67 @@ export const registerClientProspectInvitation = asyncHandler(async (req, res) =>
         )
     );
 });
+
+/**
+ * @desc    Create presigned avatar upload intent scoped to prospect invitation (public)
+ * @route   POST /api/v1/client-prospect-invitations/:token/avatar-upload-intents
+ * @access  Public (valid invitation token required)
+ */
+export const createProspectAvatarUploadIntent = asyncHandler(async (req, res) => {
+    const result = await clientProspectInvitationService.createProspectAvatarUploadIntent(
+        req.params.token,
+        req.body
+    );
+
+    res.status(201).json(
+        new ApiResponse(201, result, 'Avatar upload intent created successfully')
+    );
+});
+
+/**
+ * @desc    Confirm uploaded prospect avatar in R2 (public)
+ * @route   POST /api/v1/client-prospect-invitations/:token/avatar-upload-intents/:uploadId/confirm
+ * @access  Public (valid invitation token required)
+ */
+export const confirmProspectAvatarUpload = asyncHandler(async (req, res) => {
+    const result = await clientProspectInvitationService.confirmProspectAvatarUpload(
+        req.params.token,
+        req.params.uploadId
+    );
+
+    res.status(200).json(
+        new ApiResponse(200, result, 'Avatar upload confirmed successfully')
+    );
+});
+
+/**
+ * @desc    Create presigned body photo upload intent scoped to prospect invitation (public)
+ * @route   POST /api/v1/client-prospect-invitations/:token/body-photo-upload-intents
+ * @access  Public (valid invitation token required)
+ */
+export const createProspectBodyPhotoUploadIntent = asyncHandler(async (req, res) => {
+    const result = await clientProspectInvitationService.createProspectBodyPhotoUploadIntent(
+        req.params.token,
+        req.body
+    );
+
+    res.status(201).json(
+        new ApiResponse(201, result, 'Body photo upload intent created successfully')
+    );
+});
+
+/**
+ * @desc    Confirm uploaded prospect body photo in R2 (public)
+ * @route   POST /api/v1/client-prospect-invitations/:token/body-photo-upload-intents/:uploadId/confirm
+ * @access  Public (valid invitation token required)
+ */
+export const confirmProspectBodyPhotoUpload = asyncHandler(async (req, res) => {
+    const result = await clientProspectInvitationService.confirmProspectBodyPhotoUpload(
+        req.params.token,
+        req.params.uploadId
+    );
+
+    res.status(200).json(
+        new ApiResponse(200, result, 'Body photo upload confirmed successfully')
+    );
+});

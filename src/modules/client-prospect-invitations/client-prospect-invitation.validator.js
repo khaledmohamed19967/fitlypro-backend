@@ -1,6 +1,8 @@
 import Joi from 'joi';
 import { healthOptionIdList } from '../health-reference/health-reference.validator.js';
 import { applyPhoneContractToValue } from '../../utils/phone.js';
+import { avatarUploadIdSchema } from '../avatars/avatar-upload.validator.js';
+import { bodyPhotoUploadIdsFieldSchema } from '../prospect-body-photos/prospect-body-photo.validator.js';
 
 /**
  * POST /api/v1/client-prospect-invitations
@@ -213,8 +215,10 @@ export const validateProspectRegistration = Joi.object({
 
     allergyOptionIds: healthOptionIdList,
     dietaryRestrictionOptionIds: healthOptionIdList,
+    avatarUploadId: avatarUploadIdSchema.allow(null).optional(),
+    bodyPhotoUploadIds: bodyPhotoUploadIdsFieldSchema,
 
-    // Never accept privilege / ownership / auth / approval from the public body
+    // Never accept privilege / ownership / approval from the public body
     password: Joi.forbidden(),
     role: Joi.forbidden(),
     trainerId: Joi.forbidden(),

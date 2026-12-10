@@ -31,6 +31,14 @@ import {
 } from './client.update-allowlist.js';
 import ClientRegistrationRequest from '../client-registration-requests/client-registration-request.model.js';
 import { CLIENT_REGISTRATION_REQUEST_STATUS } from '../client-registration-requests/client-registration-request.constants.js';
+import { AVATAR_UPLOAD_SCOPES } from '../avatars/avatar-upload.constants.js';
+import {
+    attachSignedAvatarToProfile,
+    attachSignedAvatarsToProfiles,
+    claimConfirmedAvatarUpload,
+    linkConsumedAvatarUpload,
+    releaseClaimedAvatarUpload,
+} from '../avatars/avatar-upload.service.js';
 
 /**
  * Client Service
@@ -53,13 +61,19 @@ const normalizeOptionalStringField = (value) => {
 
 const buildClientResponse = async (client, clientId, trainerId) => {
     await client.populate('trainer', 'firstName lastName email');
+    const avatarKey =
+        client.avatarKey !== undefined
+            ? client.avatarKey
+            : (await User.findById(client._id).select('+avatarKey').lean())
+                  ?.avatarKey ?? null;
     const profile = client.getPublicProfile();
     const withInjuries = await enrichClientPublicProfileWithInjuryAreas(profile);
-    return enrichClientWithNutritionRestrictionIds(
+    const withNutrition = await enrichClientWithNutritionRestrictionIds(
         withInjuries,
         clientId ?? client._id?.toString(),
         trainerId
     );
+    return attachSignedAvatarToProfile(withNutrition, avatarKey);
 };
 
 /**
@@ -231,6 +245,7 @@ const createClient = async (clientData, trainerId) => {
         injuryAreaOptionIds,
         injuryDetails,
         packageDuration,
+        avatarUploadId,
         startDate: _ignoredStartDate,
         endDate: _ignoredEndDate,
         ...restClientData
@@ -301,6 +316,15 @@ const createClient = async (clientData, trainerId) => {
         });
     }
 
+    let claimedAvatar = null;
+    if (avatarUploadId) {
+        claimedAvatar = await claimConfirmedAvatarUpload({
+            uploadId: avatarUploadId,
+            scope: AVATAR_UPLOAD_SCOPES.TRAINER_CLIENT_CREATE,
+            trainerId,
+        });
+    }
+
     // 3. Create User with client role and all fitness data.
     // joinedCoachAt marks first coach association (same event as User create).
     const associationAt = new Date();
@@ -318,6 +342,7 @@ const createClient = async (clientData, trainerId) => {
         role: 'client',
         trainer: trainerId,
         joinedCoachAt: associationAt,
+        avatarKey: claimedAvatar?.objectKey ?? null,
 
         // Fitness information (optional)
         primaryFitnessGoal: restClientData.primaryFitnessGoal,
@@ -367,7 +392,20 @@ const createClient = async (clientData, trainerId) => {
                 packageDuration,
             });
         }
+
+        if (claimedAvatar) {
+            await linkConsumedAvatarUpload({
+                uploadId: claimedAvatar.uploadId,
+                userId: client._id,
+            });
+        }
     } catch (err) {
+        if (claimedAvatar) {
+            await releaseClaimedAvatarUpload({
+                uploadId: claimedAvatar.uploadId,
+                claimedAt: claimedAvatar.consumedAt,
+            }).catch(() => {});
+        }
         if (client?._id) {
             try {
                 await rollbackNewlyCreatedClient(client._id, trainerId);
@@ -383,10 +421,11 @@ const createClient = async (clientData, trainerId) => {
         throw err;
     }
 
-    const refreshed = await User.findById(client._id);
+    const refreshed = await User.findById(client._id).select('+avatarKey');
     await refreshed.populate('trainer', 'firstName lastName email');
     const profile = refreshed.getPublicProfile();
-    return enrichClientPublicProfileWithInjuryAreas(profile);
+    const withInjuries = await enrichClientPublicProfileWithInjuryAreas(profile);
+    return attachSignedAvatarToProfile(withInjuries, refreshed.avatarKey);
 };
 
 /**
@@ -443,6 +482,7 @@ const listTrainerClients = async (
     // Search / subscriptionExpiry / needsAttention require a full roster pass before pagination.
     if (hasSearch || expiryFilter || needsAttentionFilter) {
         const clients = await User.find(scopeQuery)
+            .select('+avatarKey')
             .populate('trainer', 'firstName lastName email')
             .sort({ createdAt: -1 });
 
@@ -488,10 +528,7 @@ const listTrainerClients = async (
             };
         }
 
-        const enriched = await enrichClientListRows(
-            trainerId,
-            pageClients.map((client) => client.getPublicProfile())
-        );
+        const enriched = await enrichClientListRows(trainerId, pageClients);
 
         const [summary, pendingRegistrationRequests] = await Promise.all([
             summaryPromise,
@@ -529,16 +566,14 @@ const getClientsByTrainer = async (trainerId, scopeQuery, pagination = {}) => {
     const total = await User.countDocuments(scopeQuery);
 
     const clients = await User.find(scopeQuery)
+        .select('+avatarKey')
         .populate('trainer', 'firstName lastName email')
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit);
 
     return {
-        clients: await enrichClientListRows(
-            trainerId,
-            clients.map((client) => client.getPublicProfile())
-        ),
+        clients: await enrichClientListRows(trainerId, clients),
         pagination: {
             page,
             limit,
@@ -555,7 +590,9 @@ const getClientById = async (clientId, trainerId = null) => {
     const client = await User.findOne({
         _id: clientId,
         role: 'client',
-    }).populate('trainer', 'firstName lastName email');
+    })
+        .select('+avatarKey')
+        .populate('trainer', 'firstName lastName email');
 
     if (!client) {
         throw new ApiError(404, 'Client not found');
@@ -572,10 +609,14 @@ const getClientById = async (clientId, trainerId = null) => {
 
     const profile = client.getPublicProfile();
     const withInjuries = await enrichClientPublicProfileWithInjuryAreas(profile);
-    const enriched = await enrichClientWithNutritionRestrictionIds(
+    const withNutrition = await enrichClientWithNutritionRestrictionIds(
         withInjuries,
         clientId,
         trainerId
+    );
+    const enriched = await attachSignedAvatarToProfile(
+        withNutrition,
+        client.avatarKey
     );
 
     if (!trainerId) {
@@ -610,7 +651,36 @@ const updateClient = async (clientId, updateData, trainerId = null) => {
 
     await applyInjuryUpdates(client, updateData);
     applyAllowlistedUserUpdates(client, updateData, CLIENT_FULL_UPDATE_FIELDS);
-    await client.save();
+
+    const { avatarUploadId } = updateData;
+    let claimedAvatar = null;
+    if (avatarUploadId) {
+        claimedAvatar = await claimConfirmedAvatarUpload({
+            uploadId: avatarUploadId,
+            scope: AVATAR_UPLOAD_SCOPES.TRAINER_CLIENT_CREATE,
+            trainerId,
+        });
+        client.avatarKey = claimedAvatar.objectKey;
+    }
+
+    try {
+        await client.save();
+    } catch (err) {
+        if (claimedAvatar) {
+            await releaseClaimedAvatarUpload({
+                uploadId: claimedAvatar.uploadId,
+                claimedAt: claimedAvatar.consumedAt,
+            }).catch(() => {});
+        }
+        throw err;
+    }
+
+    if (claimedAvatar) {
+        await linkConsumedAvatarUpload({
+            uploadId: claimedAvatar.uploadId,
+            userId: client._id,
+        });
+    }
 
     await applyNutritionRestrictionUpdates(
         clientId,
@@ -750,10 +820,15 @@ const getTrainerStats = async (trainerId) => {
 };
 
 /**
- * Workout assignment bulk lookup + subscription needsAttention (no extra DB reads).
+ * Workout assignment bulk lookup + subscription needsAttention + signed avatar URLs.
  */
-const enrichClientListRows = async (trainerId, profiles) => {
-    const withWorkout = await attachWorkoutPlanAssignments(trainerId, profiles);
+const enrichClientListRows = async (trainerId, clientDocs) => {
+    const keysById = new Map(
+        clientDocs.map((doc) => [String(doc._id), doc.avatarKey ?? null])
+    );
+    const profiles = clientDocs.map((client) => client.getPublicProfile());
+    const withAvatars = await attachSignedAvatarsToProfiles(profiles, keysById);
+    const withWorkout = await attachWorkoutPlanAssignments(trainerId, withAvatars);
     return attachSubscriptionNeedsAttention(withWorkout);
 };
 

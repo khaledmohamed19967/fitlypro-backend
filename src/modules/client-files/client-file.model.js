@@ -92,6 +92,11 @@ const clientFileSchema = new mongoose.Schema(
             type: Date,
             default: null,
         },
+        photoType: {
+            type: String,
+            enum: ['front', 'back', 'side'],
+            default: null,
+        },
     },
     {
         timestamps: true,

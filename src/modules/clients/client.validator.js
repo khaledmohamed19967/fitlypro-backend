@@ -1,6 +1,7 @@
 import Joi from 'joi';
 import { healthOptionIdList } from '../health-reference/health-reference.validator.js';
 import { applyPhoneContractToValue } from '../../utils/phone.js';
+import { avatarUploadIdSchema } from '../avatars/avatar-upload.validator.js';
 
 /**
  * Client Validation Schemas
@@ -177,6 +178,7 @@ export const validateCreateClient = Joi.object({
 
     allergyOptionIds: healthOptionIdList,
     dietaryRestrictionOptionIds: healthOptionIdList,
+    avatarUploadId: avatarUploadIdSchema.allow(null).optional(),
 }).custom((value, helpers) =>
     applyPhoneContractToValue(value, helpers, { required: false })
 );
@@ -324,6 +326,7 @@ export const validateUpdateClient = Joi.object({
     ...healthUserFieldsSchema,
     ...nutritionRestrictionFieldsSchema,
     ...subscriptionSnapshotForbidden,
+    avatarUploadId: avatarUploadIdSchema.allow(null).optional(),
 })
     .min(1)
     .custom((value, helpers) => {
