@@ -364,13 +364,38 @@ try {
             409
         );
 
-        // Invalid photoType, MIME, size, extension, magic bytes, missing R2
+        // Invalid photoType (including deprecated generic 'side' and wrong-case 'leftside'), MIME, size, extension
         assert.equal(
             (await apiJson(
                 'POST',
                 `/client-prospect-invitations/${inv1.token}/body-photo-upload-intents`,
                 { body: { photoType: 'top', fileName: 'f.jpg', contentType: 'image/jpeg', size: 100 } }
             )).status,
+            400
+        );
+        assert.equal(
+            (await apiJson(
+                'POST',
+                `/client-prospect-invitations/${inv1.token}/body-photo-upload-intents`,
+                { body: { photoType: 'side', fileName: 's.jpg', contentType: 'image/jpeg', size: 100 } }
+            )).status,
+            400
+        );
+        assert.equal(
+            (await apiJson(
+                'POST',
+                `/client-prospect-invitations/${inv1.token}/body-photo-upload-intents`,
+                { body: { photoType: 'leftside', fileName: 'l.jpg', contentType: 'image/jpeg', size: 100 } }
+            )).status,
+            400
+        );
+        // Reject generic 'side' on new registration submission too
+        assert.equal(
+            (await apiJson('POST', `/client-prospect-invitations/${inv1.token}/register`, {
+                body: baseReg('legacy-side-rejected', {
+                    bodyPhotoUploadIds: { side: crypto.randomUUID() },
+                }),
+            })).status,
             400
         );
         assert.equal(
@@ -480,15 +505,34 @@ try {
         );
     });
 
-    await check('2. Registration with all 3 photos, partial photos, none (regression), failure recovery, and concurrent race', async () => {
-        // 3 photos + avatar -> registration -> approval -> Client Files/Photos + Front/Back/Side
-        const invAll = await createInvite(tokenA, 'AllThree');
+    await check('2. Registration with all 4 photos, partial photos, none (regression), failure recovery, and concurrent race', async () => {
+        // 4 photos -> registration -> approval -> Client Files/Photos + Front/Back/Left Side/Right Side
+        const invAll = await createInvite(tokenA, 'AllFour');
         const front = await uploadAndConfirmPhoto(invAll.token, 'front', { fileName: 'my-front-shot.jpg' });
         const back = await uploadAndConfirmPhoto(invAll.token, 'back', {
             fileName: 'back-shot.png',
             contentType: 'image/png',
         });
-        const side = await uploadAndConfirmPhoto(invAll.token, 'side', { fileName: 'side.jpg' });
+        const leftSide = await uploadAndConfirmPhoto(invAll.token, 'leftSide', {
+            fileName: 'left-shot.jpg',
+        });
+        const rightSide = await uploadAndConfirmPhoto(invAll.token, 'rightSide', {
+            fileName: 'right-shot.png',
+            contentType: 'image/png',
+        });
+
+        // Cross-slot duplicate uploadId in registration payload (e.g. leftSide ID used for rightSide) must fail 409 without consuming
+        assert.equal(
+            (await apiJson('POST', `/client-prospect-invitations/${invAll.token}/register`, {
+                body: baseReg('dup-pos', {
+                    bodyPhotoUploadIds: {
+                        leftSide: leftSide.uploadId,
+                        rightSide: leftSide.uploadId,
+                    },
+                }),
+            })).status,
+            409
+        );
 
         // Failed registration (invalid injuryAreaOptionIds) must NOT permanently consume uploads
         const badHealth = await apiJson('POST', `/client-prospect-invitations/${invAll.token}/register`, {
@@ -497,13 +541,16 @@ try {
                 bodyPhotoUploadIds: {
                     front: front.uploadId,
                     back: back.uploadId,
-                    side: side.uploadId,
+                    leftSide: leftSide.uploadId,
+                    rightSide: rightSide.uploadId,
                 },
             }),
         });
         assert.equal(badHealth.status, 400);
         const uploadsAfterFail = await ProspectBodyPhotoUpload.find({
-            uploadId: { $in: [front.uploadId, back.uploadId, side.uploadId] },
+            uploadId: {
+                $in: [front.uploadId, back.uploadId, leftSide.uploadId, rightSide.uploadId],
+            },
         });
         assert.ok(uploadsAfterFail.every((doc) => doc.status === 'confirmed'));
 
@@ -511,12 +558,22 @@ try {
         const [race1, race2] = await Promise.all([
             apiJson('POST', `/client-prospect-invitations/${invAll.token}/register`, {
                 body: baseReg('all-1', {
-                    bodyPhotoUploadIds: { front: front.uploadId, back: back.uploadId, side: side.uploadId },
+                    bodyPhotoUploadIds: {
+                        front: front.uploadId,
+                        back: back.uploadId,
+                        leftSide: leftSide.uploadId,
+                        rightSide: rightSide.uploadId,
+                    },
                 }),
             }),
             apiJson('POST', `/client-prospect-invitations/${invAll.token}/register`, {
                 body: baseReg('all-2', {
-                    bodyPhotoUploadIds: { front: front.uploadId, back: back.uploadId, side: side.uploadId },
+                    bodyPhotoUploadIds: {
+                        front: front.uploadId,
+                        back: back.uploadId,
+                        leftSide: leftSide.uploadId,
+                        rightSide: rightSide.uploadId,
+                    },
                 }),
             }),
         ]);
@@ -524,20 +581,22 @@ try {
         const win = race1.status === 201 ? race1 : race2;
         const reqId = win.json.data.registrationRequestId;
 
-        // Detail endpoint exposes sanitized bodyPhotos with previewUrl and no objectKey
+        // Detail endpoint exposes sanitized 4-slot bodyPhotos with previewUrl and no objectKey
         const detail = await apiJson('GET', `/client-registration-requests/${reqId}`, { token: tokenA });
         assert.equal(detail.status, 200);
         assert.ok(detail.json.data.bodyPhotos.front?.previewUrl);
         assert.ok(detail.json.data.bodyPhotos.back?.previewUrl);
-        assert.ok(detail.json.data.bodyPhotos.side?.previewUrl);
+        assert.ok(detail.json.data.bodyPhotos.leftSide?.previewUrl);
+        assert.ok(detail.json.data.bodyPhotos.rightSide?.previewUrl);
+        assert.equal('side' in detail.json.data.bodyPhotos, false);
         assert.equal('objectKey' in detail.json.data.bodyPhotos.front, false);
 
-        // Coach approves -> creates Photos folder and promotes all 3 files
+        // Coach approves -> creates Photos folder and promotes all 4 files
         const approve = await apiJson('POST', `/client-registration-requests/${reqId}/approve`, {
             token: tokenA,
         });
         assert.equal(approve.status, 200);
-        assert.equal(approve.json.data.bodyPhotos.promotedCount, 3);
+        assert.equal(approve.json.data.bodyPhotos.promotedCount, 4);
         const clientId = approve.json.data.clientId;
         const photosFolderId = approve.json.data.bodyPhotos.photosFolderId;
 
@@ -546,20 +605,23 @@ try {
         assert.equal(folderDocs[0].name, 'Photos');
         assert.equal(String(folderDocs[0]._id), String(photosFolderId));
 
-        // Client Files listing returns Front, Back, Side inside Photos with photoType and signed previews
+        // Client Files listing returns Front, Back, Left Side, Right Side inside Photos with photoType and signed previews
         const listFiles = await apiJson(
             'GET',
             `/client-files/clients/${clientId}/files?folderId=${photosFolderId}`,
             { token: tokenA }
         );
         assert.equal(listFiles.status, 200);
-        assert.equal(listFiles.json.data.files.length, 3);
+        assert.equal(listFiles.json.data.files.length, 4);
         const byType = new Map(listFiles.json.data.files.map((f) => [f.photoType, f]));
         assert.equal(byType.get('front')?.name, 'Front.jpg');
         assert.equal(byType.get('front')?.originalName, 'my-front-shot.jpg');
         assert.equal(byType.get('back')?.name, 'Back.png');
-        assert.equal(byType.get('side')?.name, 'Side.jpg');
+        assert.equal(byType.get('leftSide')?.name, 'Left Side.jpg');
+        assert.equal(byType.get('rightSide')?.name, 'Right Side.png');
         assert.ok(byType.get('front')?.previewUrl);
+        assert.ok(byType.get('leftSide')?.previewUrl);
+        assert.ok(byType.get('rightSide')?.previewUrl);
 
         // Cross-trainer cannot read promoted files (403); owning trainer can download
         assert.equal(
@@ -579,7 +641,7 @@ try {
 
         // Promoted uploads cleaned their staging objects and remain immutable
         const promotedUploads = await ProspectBodyPhotoUpload.find({ registrationRequestId: reqId });
-        assert.equal(promotedUploads.length, 3);
+        assert.equal(promotedUploads.length, 4);
         assert.ok(promotedUploads.every((u) => u.status === 'promoted' && u.stagingCleanedAt != null));
         assert.ok(promotedUploads.every((u) => !objectStore.has(u.objectKey)));
         assert.ok(promotedUploads.every((u) => objectStore.has(u.destinationKey)));
@@ -592,7 +654,7 @@ try {
         assert.equal(repeatApprove.status, 200);
         assert.equal(copyCalls, copyCountBefore);
         assert.equal(await ClientFolder.countDocuments({ trainer: trainerA._id, client: clientId }), 1);
-        assert.equal(await ClientFile.countDocuments({ trainer: trainerA._id, client: clientId }), 3);
+        assert.equal(await ClientFile.countDocuments({ trainer: trainerA._id, client: clientId }), 4);
 
         // Promoted file can also be moved/deleted cleanly via existing Client Files APIs (tombstone-first)
         const delRes = await apiJson(
@@ -603,11 +665,11 @@ try {
         assert.equal(delRes.status, 200);
         assert.equal(await ClientFile.countDocuments({ _id: frontFileId }), 0);
 
-        // Regression: partial (1 photo) and 0 photos
+        // Regression: partial (1 photo: leftSide only) and 0 photos
         const invOne = await createInvite(tokenA, 'OneOnly');
-        const onlySide = await uploadAndConfirmPhoto(invOne.token, 'side');
+        const onlyLeftSide = await uploadAndConfirmPhoto(invOne.token, 'leftSide');
         const regOne = await apiJson('POST', `/client-prospect-invitations/${invOne.token}/register`, {
-            body: baseReg('one-only', { bodyPhotoUploadIds: { side: onlySide.uploadId } }),
+            body: baseReg('one-only', { bodyPhotoUploadIds: { leftSide: onlyLeftSide.uploadId } }),
         });
         assert.equal(regOne.status, 201);
         const appOne = await apiJson(
@@ -618,6 +680,9 @@ try {
         assert.equal(appOne.status, 200);
         assert.equal(appOne.json.data.bodyPhotos.promotedCount, 1);
         assert.equal(await ClientFile.countDocuments({ client: appOne.json.data.clientId }), 1);
+        const promotedOne = await ClientFile.findOne({ client: appOne.json.data.clientId });
+        assert.equal(promotedOne?.name, 'Left Side.jpg');
+        assert.equal(promotedOne?.photoType, 'leftSide');
 
         const invNone = await createInvite(tokenA, 'NoPhotos');
         const regNone = await apiJson('POST', `/client-prospect-invitations/${invNone.token}/register`, {
@@ -702,11 +767,11 @@ try {
     await check('4. Rejection marks staged body photos rejected, cleans R2 staging objects, and blocks promotion', async () => {
         const invRej = await createInvite(tokenA, 'Reject');
         const front = await uploadAndConfirmPhoto(invRej.token, 'front');
-        const side = await uploadAndConfirmPhoto(invRej.token, 'side');
+        const rightSide = await uploadAndConfirmPhoto(invRej.token, 'rightSide');
 
         const reg = await apiJson('POST', `/client-prospect-invitations/${invRej.token}/register`, {
             body: baseReg('rejected', {
-                bodyPhotoUploadIds: { front: front.uploadId, side: side.uploadId },
+                bodyPhotoUploadIds: { front: front.uploadId, rightSide: rightSide.uploadId },
             }),
         });
         assert.equal(reg.status, 201);
@@ -719,7 +784,7 @@ try {
         assert.equal(rejRes.status, 200);
 
         const rejectedDocs = await ProspectBodyPhotoUpload.find({
-            uploadId: { $in: [front.uploadId, side.uploadId] },
+            uploadId: { $in: [front.uploadId, rightSide.uploadId] },
         });
         assert.ok(rejectedDocs.every((doc) => doc.status === 'rejected' && doc.stagingCleanedAt != null));
         assert.ok(rejectedDocs.every((doc) => !objectStore.has(doc.objectKey)));
@@ -729,6 +794,103 @@ try {
             token: tokenA,
         });
         assert.equal(postRejectApprove.status, 409);
+    });
+
+    await check('5. Backward compatibility: pre-existing legacy side records remain readable, promotable, and deletable', async () => {
+        const invLegacy = await createInvite(tokenA, 'LegacySide');
+        const legacyUploadId = crypto.randomUUID();
+        const legacyObjectKey = `prospect-body-photos/${invLegacy.invitationId}/side/${legacyUploadId}.jpg`;
+        const legacyEtag = `"legacy-${legacyUploadId.slice(0, 8)}"`;
+        const issuedAt = new Date(Date.now() - 60_000);
+
+        objectStore.set(legacyObjectKey, {
+            contentType: 'image/jpeg',
+            size: VALID_JPEG_BYTES.length,
+            bytes: VALID_JPEG_BYTES,
+            etag: legacyEtag,
+            metadata: { 'upload-attempt-id': legacyUploadId },
+        });
+
+        const reqLegacy = await ClientRegistrationRequest.create({
+            invitationId: invLegacy.invitationId,
+            trainerId: trainerA._id,
+            firstName: 'Legacy',
+            lastName: 'SideProspect',
+            email: `legacy-side-${suffix.slice(0, 6)}@example.com`,
+            primaryFitnessGoal: 'weight_loss',
+            approvalStatus: 'pending',
+            bodyPhotos: {
+                front: null,
+                back: null,
+                leftSide: null,
+                rightSide: null,
+                side: {
+                    uploadId: legacyUploadId,
+                    photoType: 'side',
+                    objectKey: legacyObjectKey,
+                    contentType: 'image/jpeg',
+                    size: VALID_JPEG_BYTES.length,
+                    originalName: 'legacy-side.jpg',
+                    promotedFileId: null,
+                    promotionStatus: 'pending',
+                },
+            },
+        });
+
+        await ProspectBodyPhotoUpload.create({
+            uploadId: legacyUploadId,
+            trainerId: trainerA._id,
+            invitationId: invLegacy.invitationId,
+            photoType: 'side',
+            originalName: 'legacy-side.jpg',
+            objectKey: legacyObjectKey,
+            expectedContentType: 'image/jpeg',
+            expectedSize: VALID_JPEG_BYTES.length,
+            actualContentType: 'image/jpeg',
+            actualSize: VALID_JPEG_BYTES.length,
+            actualEtag: legacyEtag,
+            status: 'attached',
+            issuedAt,
+            expiresAt: new Date(issuedAt.getTime() + 300_000),
+            confirmedAt: issuedAt,
+            attachedAt: new Date(),
+            registrationRequestId: reqLegacy._id,
+        });
+
+        const detail = await apiJson('GET', `/client-registration-requests/${reqLegacy._id}`, {
+            token: tokenA,
+        });
+        assert.equal(detail.status, 200);
+        assert.ok(detail.json.data.bodyPhotos.side?.previewUrl);
+        assert.equal(detail.json.data.bodyPhotos.leftSide, null);
+        assert.equal(detail.json.data.bodyPhotos.rightSide, null);
+        assert.equal('objectKey' in detail.json.data.bodyPhotos.side, false);
+
+        const approve = await apiJson('POST', `/client-registration-requests/${reqLegacy._id}/approve`, {
+            token: tokenA,
+        });
+        assert.equal(approve.status, 200);
+        assert.equal(approve.json.data.bodyPhotos.promotedCount, 1);
+        const clientId = approve.json.data.clientId;
+        const photosFolderId = approve.json.data.bodyPhotos.photosFolderId;
+
+        const listFiles = await apiJson(
+            'GET',
+            `/client-files/clients/${clientId}/files?folderId=${photosFolderId}`,
+            { token: tokenA }
+        );
+        assert.equal(listFiles.status, 200);
+        assert.equal(listFiles.json.data.files.length, 1);
+        assert.equal(listFiles.json.data.files[0].photoType, 'side');
+        assert.equal(listFiles.json.data.files[0].name, 'Side.jpg');
+        assert.ok(listFiles.json.data.files[0].previewUrl);
+
+        const delRes = await apiJson(
+            'DELETE',
+            `/client-files/clients/${clientId}/files/${listFiles.json.data.files[0].id}`,
+            { token: tokenA }
+        );
+        assert.equal(delRes.status, 200);
     });
 } finally {
     Object.assign(config.r2, originalR2Config);

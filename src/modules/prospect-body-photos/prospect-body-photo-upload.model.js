@@ -1,9 +1,9 @@
 import mongoose from 'mongoose';
 import {
+    ALL_BODY_PHOTO_TYPES,
     BODY_PHOTO_ALLOWED_MIME_VALUES,
     BODY_PHOTO_KEY_PREFIX,
     BODY_PHOTO_MAX_SIZE_BYTES,
-    BODY_PHOTO_TYPES,
     BODY_PHOTO_UPLOAD_STATUSES,
 } from './prospect-body-photo.constants.js';
 import { UUID_PATTERN } from '../avatars/avatar-upload.model.js';
@@ -32,7 +32,7 @@ const prospectBodyPhotoUploadSchema = new mongoose.Schema(
             type: String,
             required: true,
             immutable: true,
-            enum: BODY_PHOTO_TYPES,
+            enum: ALL_BODY_PHOTO_TYPES,
         },
         originalName: {
             type: String,

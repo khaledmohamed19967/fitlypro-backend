@@ -17,11 +17,10 @@ export const bodyPhotoUploadIdSchema = Joi.string()
 export const validateCreateBodyPhotoUploadIntent = Joi.object({
     photoType: Joi.string()
         .trim()
-        .lowercase()
         .valid(...BODY_PHOTO_TYPES)
         .required()
         .messages({
-            'any.only': 'photoType must be front, back, or side',
+            'any.only': 'photoType must be front, back, leftSide, or rightSide',
             'any.required': 'photoType is required',
         }),
     fileName: Joi.string().trim().min(1).max(255).required().messages({
@@ -60,7 +59,8 @@ export const validateBodyPhotoUploadParams = Joi.object({
 export const bodyPhotoUploadIdsFieldSchema = Joi.object({
     front: bodyPhotoUploadIdSchema.allow(null).optional(),
     back: bodyPhotoUploadIdSchema.allow(null).optional(),
-    side: bodyPhotoUploadIdSchema.allow(null).optional(),
+    leftSide: bodyPhotoUploadIdSchema.allow(null).optional(),
+    rightSide: bodyPhotoUploadIdSchema.allow(null).optional(),
 })
     .unknown(false)
     .optional()

@@ -407,7 +407,7 @@ const copyBodyPhotoForPromotion = async ({
     if (typeof trainerId !== 'string' || !/^[a-f0-9]{24}$/i.test(trainerId)) throw new ApiError(400, 'Invalid trainer ID');
     if (typeof clientId !== 'string' || !/^[a-f0-9]{24}$/i.test(clientId)) throw new ApiError(400, 'Invalid client ID');
     if (typeof fileId !== 'string' || !/^[a-f0-9]{24}$/i.test(fileId)) throw new ApiError(400, 'Invalid file ID');
-    if (!['front', 'back', 'side'].includes(photoType)) throw new ApiError(400, 'Invalid photo type');
+    if (!['front', 'back', 'leftSide', 'rightSide', 'side'].includes(photoType)) throw new ApiError(400, 'Invalid photo type');
     if (!sourceKey.startsWith('prospect-body-photos/')) {
         throw new ApiError(400, 'Invalid prospect body photo source key');
     }

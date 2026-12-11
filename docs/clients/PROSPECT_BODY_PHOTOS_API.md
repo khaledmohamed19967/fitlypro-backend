@@ -1,6 +1,6 @@
 # Prospect Body Photos → Client Files (`Photos` Folder)
 
-Supports three optional progress photo slots uploaded during public prospect registration (`front`, `back`, `side`), securely associated with `ClientRegistrationRequest`, and automatically promoted into private `ClientFile`s inside the client's `Photos` folder when the coach approves the request.
+Supports four optional progress photo slots uploaded during public prospect registration (`front`, `back`, `leftSide`, `rightSide`), securely associated with `ClientRegistrationRequest`, and automatically promoted into private `ClientFile`s inside the client's `Photos` folder when the coach approves the request.
 
 ---
 
@@ -9,13 +9,14 @@ Supports three optional progress photo slots uploaded during public prospect reg
 ```text
 Client Files
 └── Photos
-    ├── Front.jpg / Front.png   (photoType: "front")
-    ├── Back.jpg / Back.png     (photoType: "back")
-    └── Side.jpg / Side.png     (photoType: "side")
+    ├── Front.jpg / Front.png           (photoType: "front")
+    ├── Back.jpg / Back.png             (photoType: "back")
+    ├── Left Side.jpg / Left Side.png   (photoType: "leftSide")
+    └── Right Side.jpg / Right Side.png (photoType: "rightSide")
 ```
 
 - Only slots uploaded and confirmed by the prospect are created as `ClientFile` records.
-- `ClientFile.photoType` preserves `"front" | "back" | "side"` even if the file is later renamed.
+- `ClientFile.photoType` preserves `"front" | "back" | "leftSide" | "rightSide"` (plus legacy `"side"` on existing pre-split records) even if the file is later renamed.
 - Permanent objects are written under `client-files/<trainerId>/<clientId>/<fileId>/<promotionId>` with conditional `cf-copy-destination-if-none-match: *`, making them 100% compatible with Client Files previews, download URLs, moves, and tombstone-first deletions.
 
 ---
@@ -30,21 +31,21 @@ Client Files
 - Request:
   ```json
   {
-    "photoType": "front",
-    "fileName": "front-progress.jpg",
+    "photoType": "leftSide",
+    "fileName": "left-side-progress.jpg",
     "contentType": "image/jpeg",
     "size": 2457600
   }
   ```
 - Constraints:
-  - `photoType`: `"front" | "back" | "side"`
+  - `photoType`: `"front" | "back" | "leftSide" | "rightSide"` (case-sensitive)
   - `contentType`: `"image/jpeg"` or `"image/png"` (matching filename extension)
   - `size`: integer `1 .. 10485760` (10 MiB max)
 - Response (`201`):
   ```json
   {
     "uploadId": "<uuid>",
-    "photoType": "front",
+    "photoType": "leftSide",
     "uploadUrl": "https://<r2-endpoint>/...",
     "method": "PUT",
     "requiredHeaders": {
@@ -79,7 +80,8 @@ Optional `bodyPhotoUploadIds` object:
   "bodyPhotoUploadIds": {
     "front": "<uuid>",
     "back": "<uuid>",
-    "side": "<uuid>"
+    "leftSide": "<uuid>",
+    "rightSide": "<uuid>"
   }
 }
 ```
@@ -87,10 +89,13 @@ Optional `bodyPhotoUploadIds` object:
 - Each slot is optional; passing `bodyPhotoUploadIds` omitted or `{}` preserves existing registration behavior.
 - Atomically claims confirmed uploads (`confirmed -> attached`) bound to the created `ClientRegistrationRequest`; rolls back to `confirmed` if registration creation fails.
 
-### 4. Coach Approval & Rejection
+### 4. Coach Approval, Rejection & Legacy Compatibility
 
 - **Approval (`POST /api/v1/client-registration-requests/:requestId/approve`)**:
   - Creates/recovers the client `User`, creates or reuses root folder `Photos`, copies verified staged objects conditionally to `client-files/<trainerId>/<clientId>/<fileId>/<promotionId>`, creates `ClientFile` records (`status: "uploaded"`, `photoType`), marks each photo `promoted`, and deletes the staged `prospect-body-photos/...` objects only after permanent persistence succeeds.
   - On partial failure (e.g. R2 or DB write error), returns `503` (`BODY_PHOTO_PROMOTION_RETRYABLE`) without falsely reporting success; retrying `approve` resumes idempotently without duplicating the `User`, `Photos` folder, or already-promoted files.
 - **Rejection / Revocation**:
   - Marks unpromoted body photos `rejected` (permanently blocking promotion) and safely deletes staged `prospect-body-photos/...` objects (`cleanupAbandonedBodyPhotoUploads` handles retryable cleanup for `expired`, `replaced`, and `rejected` records).
+- **Backward Compatibility (`side`)**:
+  - New upload intents and new registrations reject legacy `photoType: "side"` (`400`) in favor of `leftSide` and `rightSide`.
+  - Pre-existing `ClientRegistrationRequest`, `ProspectBodyPhotoUpload`, and `ClientFile` records containing `side` remain readable in registration details (`bodyPhotos.side`), safely promotable (`Side.jpg` / `Side.png`), cleanable on rejection/expiry, and previewable/deletable in Client Files without data loss.

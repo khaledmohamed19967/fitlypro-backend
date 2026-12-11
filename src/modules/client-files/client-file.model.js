@@ -94,7 +94,7 @@ const clientFileSchema = new mongoose.Schema(
         },
         photoType: {
             type: String,
-            enum: ['front', 'back', 'side'],
+            enum: ['front', 'back', 'leftSide', 'rightSide', 'side'],
             default: null,
         },
     },

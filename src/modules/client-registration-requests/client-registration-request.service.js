@@ -131,7 +131,7 @@ const loadOwnedRequest = async (requestId, trainerId) => {
     }
 
     const request = await ClientRegistrationRequest.findById(requestId).select(
-        '+avatarKey +bodyPhotos.front.objectKey +bodyPhotos.back.objectKey +bodyPhotos.side.objectKey'
+        '+avatarKey +bodyPhotos.front.objectKey +bodyPhotos.back.objectKey +bodyPhotos.leftSide.objectKey +bodyPhotos.rightSide.objectKey +bodyPhotos.side.objectKey'
     );
     if (!request) {
         throw new ApiError(404, 'Registration request not found');

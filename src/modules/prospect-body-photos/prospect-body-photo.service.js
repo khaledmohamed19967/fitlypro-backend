@@ -14,6 +14,7 @@ import { activeFolderFilter } from '../client-files/client-deletion.helpers.js';
 import ClientRegistrationRequest from '../client-registration-requests/client-registration-request.model.js';
 import ProspectBodyPhotoUpload from './prospect-body-photo-upload.model.js';
 import {
+    ALL_BODY_PHOTO_TYPES,
     BODY_PHOTO_ALLOWED_CONTENT_TYPES,
     BODY_PHOTO_CONFIRMED_TTL_MS,
     BODY_PHOTO_DISPLAY_NAMES,
@@ -91,7 +92,7 @@ export const createBodyPhotoUploadIntent = async ({
         throw new ApiError(400, 'Only JPEG and PNG images are supported for body photos');
     }
     if (!BODY_PHOTO_TYPES.includes(photoType)) {
-        throw new ApiError(400, 'photoType must be front, back, or side');
+        throw new ApiError(400, 'photoType must be front, back, leftSide, or rightSide');
     }
     if (!Number.isSafeInteger(size) || size < 1 || size > BODY_PHOTO_MAX_SIZE_BYTES) {
         throw new ApiError(
@@ -505,7 +506,12 @@ export const claimBodyPhotosForRegistration = async ({
 };
 
 export const buildRegistrationBodyPhotosSnapshot = (claimedUploads) => {
-    const snapshot = { front: null, back: null, side: null };
+    const snapshot = {
+        front: null,
+        back: null,
+        leftSide: null,
+        rightSide: null,
+    };
     for (const doc of claimedUploads ?? []) {
         snapshot[doc.photoType] = {
             uploadId: doc.uploadId,
@@ -846,7 +852,8 @@ export const promoteRegistrationBodyPhotosToClientFiles = async ({
     }
 
     const sorted = [...photos].sort(
-        (a, b) => BODY_PHOTO_TYPES.indexOf(a.photoType) - BODY_PHOTO_TYPES.indexOf(b.photoType)
+        (a, b) =>
+            ALL_BODY_PHOTO_TYPES.indexOf(a.photoType) - ALL_BODY_PHOTO_TYPES.indexOf(b.photoType)
     );
 
     // Fast path when every attached photo is already promoted and backed by ClientFile
@@ -1032,11 +1039,19 @@ export const cleanupAbandonedBodyPhotoUploads = async ({ limit = 100 } = {}) => 
 export const formatRegistrationRequestBodyPhotos = async (requestDoc) => {
     const raw = requestDoc?.bodyPhotos;
     if (!raw) {
-        return { front: null, back: null, side: null };
+        return { front: null, back: null, leftSide: null, rightSide: null };
     }
 
-    const result = { front: null, back: null, side: null };
-    const promotedFileIds = BODY_PHOTO_TYPES.map((slot) => raw?.[slot]?.promotedFileId)
+    const slotsToFormat = raw?.side?.uploadId ? ALL_BODY_PHOTO_TYPES : BODY_PHOTO_TYPES;
+    const result = {
+        front: null,
+        back: null,
+        leftSide: null,
+        rightSide: null,
+        ...(raw?.side?.uploadId ? { side: null } : {}),
+    };
+    const promotedFileIds = slotsToFormat
+        .map((slot) => raw?.[slot]?.promotedFileId)
         .filter(Boolean);
     const promotedFiles =
         promotedFileIds.length > 0
@@ -1050,7 +1065,7 @@ export const formatRegistrationRequestBodyPhotos = async (requestDoc) => {
     const promotedById = new Map(promotedFiles.map((file) => [String(file._id), file]));
 
     await Promise.all(
-        BODY_PHOTO_TYPES.map(async (slot) => {
+        slotsToFormat.map(async (slot) => {
             const item = raw?.[slot];
             if (!item || !item.uploadId) return;
 

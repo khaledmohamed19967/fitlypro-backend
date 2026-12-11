@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { CLIENT_REGISTRATION_REQUEST_STATUSES } from './client-registration-request.constants.js';
+import { ALL_BODY_PHOTO_TYPES } from '../prospect-body-photos/prospect-body-photo.constants.js';
 
 /**
  * Prospect-submitted registration payload awaiting coach approval.
@@ -24,7 +25,7 @@ const bodyPhotoSlotSchema = new mongoose.Schema(
         },
         photoType: {
             type: String,
-            enum: ['front', 'back', 'side'],
+            enum: ALL_BODY_PHOTO_TYPES,
             required: true,
         },
         objectKey: {
@@ -305,6 +306,8 @@ const clientRegistrationRequestSchema = new mongoose.Schema(
         bodyPhotos: {
             front: { type: bodyPhotoSlotSchema, default: null },
             back: { type: bodyPhotoSlotSchema, default: null },
+            leftSide: { type: bodyPhotoSlotSchema, default: null },
+            rightSide: { type: bodyPhotoSlotSchema, default: null },
             side: { type: bodyPhotoSlotSchema, default: null },
         },
     },
@@ -316,7 +319,7 @@ const clientRegistrationRequestSchema = new mongoose.Schema(
                 if (ret && typeof ret === 'object') {
                     delete ret.avatarKey;
                     if (ret.bodyPhotos && typeof ret.bodyPhotos === 'object') {
-                        for (const slot of ['front', 'back', 'side']) {
+                        for (const slot of ALL_BODY_PHOTO_TYPES) {
                             if (ret.bodyPhotos[slot] && typeof ret.bodyPhotos[slot] === 'object') {
                                 delete ret.bodyPhotos[slot].objectKey;
                             }

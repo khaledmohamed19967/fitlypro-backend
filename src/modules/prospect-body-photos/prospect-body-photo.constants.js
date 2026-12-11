@@ -4,11 +4,18 @@ import {
     JPEG_PNG_MIME_VALUES,
 } from '../../utils/imageUpload.js';
 
-export const BODY_PHOTO_TYPES = Object.freeze(['front', 'back', 'side']);
+export const BODY_PHOTO_TYPES = Object.freeze(['front', 'back', 'leftSide', 'rightSide']);
+export const LEGACY_BODY_PHOTO_TYPES = Object.freeze(['side']);
+export const ALL_BODY_PHOTO_TYPES = Object.freeze([
+    ...BODY_PHOTO_TYPES,
+    ...LEGACY_BODY_PHOTO_TYPES,
+]);
 
 export const BODY_PHOTO_DISPLAY_NAMES = Object.freeze({
     front: 'Front',
     back: 'Back',
+    leftSide: 'Left Side',
+    rightSide: 'Right Side',
     side: 'Side',
 });
 
