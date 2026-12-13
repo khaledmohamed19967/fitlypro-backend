@@ -63,7 +63,9 @@
     "test:client-file-operation-models": "node scripts/test-client-file-operation-models.mjs --target=testing",
     "test:client-file-legacy-models": "node scripts/test-client-file-legacy-models.mjs",
     "test:client-file-legacy-backfill": "node scripts/test-client-file-legacy-backfill.mjs --target=testing",
-    "backfill:client-file-legacy-uploads": "node scripts/backfill-client-file-legacy-uploads.mjs"
+    "backfill:client-file-legacy-uploads": "node scripts/backfill-client-file-legacy-uploads.mjs",
+    "test:workout-plan-drafts": "node scripts/test-workout-plan-drafts.mjs --target=testing",
+    "test:workout-plan-single-current": "node scripts/test-workout-plan-single-current.mjs --target=testing"
   },
   "keywords": [
     "fitness",

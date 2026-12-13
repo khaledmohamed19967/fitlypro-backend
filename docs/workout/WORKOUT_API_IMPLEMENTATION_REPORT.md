@@ -74,11 +74,13 @@ Response is a **summary** DTO (`mapTrainerClientWorkoutAssignment`): assignment 
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/v1/workout-plans` | List trainer plans (filter, sort, pagination) |
-| GET | `/api/v1/workout-plans/:id` | Plan detail with hydrated exercises |
-| POST | `/api/v1/workout-plans` | Create plan |
-| PATCH | `/api/v1/workout-plans/:id` | Partial metadata or full `workoutDays[]` replace |
-| DELETE | `/api/v1/workout-plans/:id` | Archive plan (`status: archived`) |
+| GET | `/api/v1/workout-plans` | List trainer plans (filter, sort incl. `updated`, pagination) |
+| GET | `/api/v1/workout-plans/summary` | Status counts (`all`, `draft`, `active`, `archived`) |
+| GET | `/api/v1/workout-plans/:id` | Plan detail with hydrated exercises (and `draftMeta` when `status: draft`) |
+| POST | `/api/v1/workout-plans` | Create plan (strict active or explicit relaxed `status: draft` Save for later) |
+| PATCH | `/api/v1/workout-plans/:id` | Partial metadata / full `workoutDays[]` replace (draft revision-checked; strict finalization if transitioning `draft -> active`) |
+| POST | `/api/v1/workout-plans/:id/finalize` | Explicitly finalize a complete Draft into an `active` plan |
+| DELETE | `/api/v1/workout-plans/:id` | Permanently discard an unreferenced `draft` OR archive an `active`/`archived` plan |
 | POST | `/api/v1/workout-plans/:id/assignments` | Assign plan to one or more clients |
 | GET | `/api/v1/workout-plans/:id/assignments` | List assignments for a plan |
 | GET | `/api/v1/me/workout-plan` | **Client** active assignment + executable plan |
@@ -227,11 +229,252 @@ PATCH /api/v1/workout-plans/:id
 GET /api/v1/workout-plans?status=active&page=1&limit=24&sort=newest&search=upper
 ```
 
-Query params: `search`, `status` (default `active`), `isTemplate`, `goal`, `level`, `page`, `limit` (max 100), `sort`.
+Query params: `search`, `status`, `isTemplate`, `goal`, `level`, `page`, `limit` (max 100), `sort`.
 
-Sort values: `name`, `name-desc`, `newest`, `oldest`, `exercises-high`, `exercises-low`.
+Sort values: `name`, `name-desc`, `newest`, `oldest`, `updated`, `exercises-high`, `exercises-low`. When `status=draft` and `sort` is omitted, defaults to `updated` (`updatedAt` descending).
 
-### Assign plan
+---
+
+## Explicit Workout Plan Drafts (Save for later & Resume)
+
+> **Product model:** There is **no autosave**, no debounce persistence, and no background draft creation or expiration/TTL job. A Draft is created or updated **only** when the trainer explicitly chooses **Save for later**.
+
+### 1. Draft Metadata (`draftMeta`)
+
+Returned on trainer-facing `GET`, `POST`, `PATCH`, and list (`GET /workout-plans`) responses **only when `status === 'draft'`**. Strictly omitted from active/archived plans and from all client/player endpoints (`/me/workout-plan`, `/clients/:id/workout-plan-assignment`).
+
+| Field | Type | Rules |
+|-------|------|-------|
+| `currentStep` | `integer (0..3)` | Exact wizard step (`0` Plan Basics, `1` Training Days, `2` Exercises, `3` Review) saved by the trainer; defaults to `0` for legacy drafts |
+| `clientId` | `ObjectId \| null` | Optional trainer-owned client context for resuming a client-scoped builder flow. Validated (`404` missing, `403` foreign trainer); **does not create a `PlanAssignment`** |
+| `revision` | `integer >= 0` | Monotonic concurrency counter initialized to `1` on draft creation (defaults to `0` for legacy drafts) and atomically incremented on every draft update |
+
+### 2. Draft Day Kind & Ongoing Duration
+
+- **`workoutDays[].kind`**: Optional `'training' | 'rest'` persisted on workout days so renamed rest days (e.g. `"Active Recovery Sunday"`) and training days whose names contain `"Rest"` round-trip without name-based misclassification. Untagged legacy days remain compatible (`kind: null`).
+- **`duration`**: Non-negative integer (`0` = ongoing / no fixed duration, `>= 1` = fixed weeks). Both drafts and active/finalized plans preserve `duration: 0` cleanly without converting it to a default; assignment summaries continue treating `duration: 0` as `totalWeeks: null`.
+
+### 3. Explicit Draft Creation (`POST /api/v1/workout-plans`)
+
+When `status: 'draft'` is supplied, `validateCreateDraftWorkoutPlan` applies relaxed validation:
+
+- Validates types, ObjectIds, enums when non-empty/non-null, array maximums (`<= 7` days, `<= 50` exercises/day, `<= 20` sets/exercise, `<= 20` warmup/cardio items/day), unique `dayNumber`/`order`/`setNumber` when provided, and catalog exercise visibility when `exerciseId` is present.
+- Allows empty `name` (`""`), `null` / `""` `goal` & `level`, `null` or `0` `duration`, `null` or `0` `daysPerWeek`, `workoutDays: []`, training days with 0 exercises, `restBetweenSets: null`, `sets: []`, `reps: null` or `0`, and partial warm-up/cardio rows (including incomplete interval cardio).
+
+Example request:
+
+```http
+POST /api/v1/workout-plans
+Authorization: Bearer <trainer-jwt>
+Content-Type: application/json
+```
+
+```json
+{
+  "name": "",
+  "goal": null,
+  "level": null,
+  "duration": 0,
+  "daysPerWeek": 0,
+  "status": "draft",
+  "isTemplate": false,
+  "workoutDays": [],
+  "draftMeta": {
+    "currentStep": 0,
+    "clientId": "674abc1234567890abcdef02"
+  }
+}
+```
+
+Response (`201 Created`):
+
+```json
+{
+  "statusCode": 201,
+  "success": true,
+  "message": "Workout plan draft saved successfully",
+  "data": {
+    "workoutPlan": {
+      "id": "674abc1234567890abcdef99",
+      "trainerId": "674abc1234567890abcdef01",
+      "ownership": { "type": "trainer", "trainerId": "674abc1234567890abcdef01" },
+      "name": "",
+      "duration": 0,
+      "daysPerWeek": 0,
+      "goal": null,
+      "level": null,
+      "workoutDays": [],
+      "status": "draft",
+      "draftMeta": {
+        "currentStep": 0,
+        "clientId": "674abc1234567890abcdef02",
+        "revision": 1
+      }
+    }
+  }
+}
+```
+
+### 4. Explicit Draft Update (`PATCH /api/v1/workout-plans/:id`) & Revision Concurrency
+
+- Every Draft mutation (`PATCH /:id`, `POST /:id/finalize`, and `DELETE /:id` for `status: 'draft'`) **requires** `draftMeta.revision` in the JSON request body using the single canonical format `{ "draftMeta": { "revision": <number> } }`.
+- Missing `draftMeta.revision` fails with **400 Bad Request** (`Validation failed`).
+- Stale/mismatched `draftMeta.revision` fails atomically with **409 Conflict** (`code: "DRAFT_REVISION_CONFLICT"`) without modifying or deleting the newer saved draft.
+- When the target plan's status is `draft` and the request does not set `status: 'active'`, `validateUpdateDraftWorkoutPlan` runs relaxed draft validation and atomically updates the existing document via `findOneAndUpdate` while incrementing `draftMeta.revision`.
+- Omitted top-level fields and omitted `workoutDays` / `draftMeta.clientId` are preserved.
+- Active plans (`status === 'active'`) strictly enforce `validateUpdateWorkoutPlan` and reject `draftMeta` (`400`).
+- Direct `PATCH` attempts to set `status: 'archived'` on a draft fail with **409 Conflict** (discard or finalize instead).
+- Legacy drafts lacking `draftMeta` expose `draftMeta: { currentStep: 0, clientId: null, revision: 0 }` on read and accept `revision: 0` cleanly for updates, finalization, or discard.
+
+Example request:
+
+```http
+PATCH /api/v1/workout-plans/674abc1234567890abcdef99
+Authorization: Bearer <trainer-jwt>
+Content-Type: application/json
+```
+
+```json
+{
+  "name": "Hypertrophy Split",
+  "draftMeta": {
+    "currentStep": 2,
+    "revision": 1
+  },
+  "workoutDays": [
+    {
+      "dayNumber": 1,
+      "kind": "training",
+      "name": "Upper A",
+      "exercises": [
+        {
+          "exerciseId": "674abc1234567890abcdef01",
+          "order": 1,
+          "restBetweenSets": null,
+          "sets": [{ "setNumber": 1, "reps": null, "weight": 0, "weightUnit": "kg" }]
+        }
+      ]
+    },
+    {
+      "dayNumber": 2,
+      "kind": "rest",
+      "name": "Active Recovery",
+      "exercises": []
+    }
+  ]
+}
+```
+
+Example `409 Conflict` response:
+
+```json
+{
+  "statusCode": 409,
+  "success": false,
+  "message": "Draft was updated elsewhere; reload the latest draft",
+  "errors": [
+    {
+      "field": "draftMeta.revision",
+      "message": "Draft revision mismatch; reload before saving",
+      "code": "DRAFT_REVISION_CONFLICT"
+    }
+  ]
+}
+```
+
+### 5. List & Retrieve Drafts
+
+- **List drafts:** `GET /api/v1/workout-plans?status=draft&sort=updated&page=1&limit=24` — returns only the authenticated trainer's drafts sorted by `updatedAt DESC` (`createdAt DESC` tie-breaker).
+- **Client-scoped drafts:** `GET /api/v1/workout-plans?status=draft&clientId=<CLIENT_ID>` — returns only the authenticated trainer's drafts where `draftMeta.clientId === <CLIENT_ID>`, sorted by `updatedAt DESC`.
+  - Validates `<CLIENT_ID>` format (`400`) and trainer ownership (`404` missing client, `403` foreign/unowned client).
+  - Never returns active, archived, system plans, another trainer's drafts, another client's drafts, or drafts without `draftMeta.clientId` (`clientId` cannot bypass trainer ownership, even with `ownership=all` or `ownership=system`).
+  - Backed by partial compound index `trainer_client_drafts_updated_idx` (`{ 'ownership.type': 1, 'ownership.trainerId': 1, 'draftMeta.clientId': 1, updatedAt: -1 }` where `status: 'draft'`).
+- **Retrieve one draft:** `GET /api/v1/workout-plans/:id` — returns complete hydrated `workoutDays`, `draftMeta` (defaulted safely to `{ currentStep: 0, clientId: null, revision: 0 }` for legacy drafts created before `draftMeta`), and `day.kind`.
+
+### 6. Discard Draft vs. Archive Plan (`DELETE /api/v1/workout-plans/:id`)
+
+- If `plan.status === 'draft'`:
+  - Requires `{ "draftMeta": { "revision": <number> } }` in the request body (missing → **400**, stale → **409 `DRAFT_REVISION_CONFLICT`**).
+  - Checks for protected references (`PlanAssignment`, `WorkoutSession`, `WorkoutSetLog`, `WorkoutPlanVersion`). If any exist, rejects with **409 Conflict**.
+  - Otherwise permanently deletes the draft document (`findOneAndDelete` with `{ _id, status: 'draft' }` and revision filter) and returns `200` with `{ workoutPlan, deleted: true }`.
+  - Subsequent `GET`, `PATCH`, or `POST /finalize` calls return **404**.
+
+```http
+DELETE /api/v1/workout-plans/674abc1234567890abcdef99
+Authorization: Bearer <trainer-jwt>
+Content-Type: application/json
+
+{ "draftMeta": { "revision": 2 } }
+```
+
+- If `plan.status === 'active'` or `'archived'`:
+  - Preserves existing soft-archive behavior without requiring a body (`status = 'archived'`, `{ workoutPlan }`; passing `draftMeta` is rejected with `400`).
+
+### 7. Finalize Draft (`POST /api/v1/workout-plans/:id/finalize`)
+
+Requires `{ "draftMeta": { "revision": <number> } }` (missing → **400**, stale → **409 `DRAFT_REVISION_CONFLICT`**).
+
+For **client-scoped Drafts** (`draftMeta.clientId` set), finalization optionally accepts `{ "startDate": "<ISO>", "endDate": "<ISO>|null" }` (`startDate` defaults to the server timestamp if omitted; `endDate`, if provided, must be after `startDate`; schedule fields are rejected with `400` on global drafts). Inside a single MongoDB transaction coordinated by `ClientWorkoutPlanGuard`:
+
+1. Validates client ownership & active status (`403 CLIENT_DEACTIVATED` if inactive).
+2. Verifies no other active `PlanAssignment` or conflicting client Draft exists (`409 CLIENT_HAS_CURRENT_PLAN`).
+3. Transitions `WorkoutPlan.status` to `'active'` and unsets `draftMeta`.
+4. Atomically creates the active `PlanAssignment` (`status: 'active'`, `clientId`, `planId`, `trainerId`, `startDate`, `endDate`) and updates the client guard.
+5. Returns `200` with `{ workoutPlan, assignment }` (for global Drafts without `draftMeta.clientId`, returns `{ workoutPlan, assignment: null }` without creating a `PlanAssignment`).
+
+Direct `PATCH /:id` with `{ "status": "active", "draftMeta": { "revision": <number> } }` executes the exact same finalization pipeline and returns the same `{ workoutPlan, assignment }` envelope.
+
+Strict completeness validation (`assertPlanReadyForFinalization`):
+
+1. Target must have `status === 'draft'` (otherwise **409 `NOT_A_DRAFT`**).
+2. Plan basics required: `name` (2–120 trimmed chars), valid `goal`, valid `level`, integer `duration >= 0` (`0` = ongoing), integer `daysPerWeek` (1–7).
+3. Schedule required: `1..7` workout days with unique `dayNumber`, at least 1 training day (`kind !== 'rest'`), and non-empty `day.name` (`1..120`). Rest days (`kind: 'rest'`) **cannot contain exercises** (rejected with `400`, `field: "workoutDays.<index>.exercises"`).
+4. Training content required on every training day: at least 1 `exercise` with valid `exerciseId`, non-null `restBetweenSets >= 0`, `1..20` sets where every set has integer `reps >= 1`.
+5. Warm-up and cardio activities on all days must satisfy strict active rules; interval cardio (`protocol === 'interval'`) requires positive integers `workSeconds` (`1..3600`), `recoverySeconds` (`1..3600`), and `rounds` (`1..100`) — zero, negative, decimal, null, or missing values are rejected with `400`.
+
+```http
+POST /api/v1/workout-plans/674abc1234567890abcdef99/finalize
+Authorization: Bearer <trainer-jwt>
+Content-Type: application/json
+
+{
+  "draftMeta": { "revision": 2 },
+  "startDate": "2026-08-23T00:00:00.000Z"
+}
+```
+
+Example conflict response when client already has a current plan or draft (`409 Conflict`):
+
+```json
+{
+  "statusCode": 409,
+  "success": false,
+  "message": "Client already has a current workout plan",
+  "errors": [
+    {
+      "field": "clientIds",
+      "message": "Client already has a current workout plan; close or discard it first",
+      "code": "CLIENT_HAS_CURRENT_PLAN"
+    }
+  ]
+}
+```
+
+Example error response (`400 Bad Request`):
+
+```json
+{
+  "statusCode": 400,
+  "success": false,
+  "message": "Workout plan is incomplete for activation",
+  "errors": [
+    { "field": "goal", "message": "Goal must be a valid workout goal" },
+    { "field": "workoutDays.0.exercises.0.sets.0.reps", "message": "Each set must specify reps of at least 1" }
+  ]
+}
+```
+
+### Assign plan & One Current Plan Per Client
 
 ```http
 POST /api/v1/workout-plans/:id/assignments
@@ -246,6 +489,12 @@ POST /api/v1/workout-plans/:id/assignments
   "notes": "Start with RPE 7"
 }
 ```
+
+- Enforces **at most one current workout plan per client** (either one active `PlanAssignment` across all plans, OR one client-scoped Draft `WorkoutPlan`).
+- **Draft Replacement on Assignment:** If a target client currently has an unreferenced client-scoped Draft (and no active `PlanAssignment`), `POST /api/v1/workout-plans/:id/assignments` permanently deletes that client-scoped Draft and creates the new active `PlanAssignment` inside the same MongoDB transaction and `ClientWorkoutPlanGuard` lock. Global Drafts (`draftMeta.clientId: null`) and other clients' Drafts are never affected. If the Draft has references (`PlanAssignment`, `WorkoutSession`, `WorkoutSetLog`, `WorkoutPlanVersion`), replacement fails closed with **`409 DRAFT_HAS_REFERENCES`** and rolls back cleanly.
+- Multi-client batch assignment runs all-or-nothing inside a MongoDB transaction guarded by `ClientWorkoutPlanGuard`; if any target client has an existing active assignment (`409 CLIENT_HAS_CURRENT_PLAN`), a non-replaceable referenced Draft (`409 DRAFT_HAS_REFERENCES`), or is deactivated (`403 CLIENT_DEACTIVATED`), zero Drafts are deleted and zero assignments are created.
+- Cancelling an active assignment (`PATCH /api/v1/workout-plans/:id/assignments/:assignmentId` with `{ "status": "cancelled" }`) or discarding a client Draft releases that client's slot while preserving workout sessions, set logs, and plan documents. Archiving a shared `WorkoutPlan` (`DELETE /:id`) does not cancel active client assignments.
+- See [WORKOUT_SINGLE_CURRENT_PLAN_ROLLOUT.md](./WORKOUT_SINGLE_CURRENT_PLAN_ROLLOUT.md) for reconciliation migration and index rollout steps.
 
 ---
 
@@ -398,9 +647,10 @@ On detail read, exercises are batch-loaded by id. Missing catalog row falls back
 
 | Code | When |
 |------|------|
-| 400 | Validation, invalid ObjectId, inaccessible exercise/client, archived plan assign, invalid superset/version |
-| 404 | Plan not found or not owned by trainer |
-| 409 | Duplicate active assignment |
+| 400 | Validation, invalid ObjectId, inaccessible exercise/client, archived/draft plan assign, invalid superset/version, incomplete plan on finalization |
+| 403 | System template modification or unowned client context |
+| 404 | Plan not found, discarded, or not owned by trainer |
+| 409 | Duplicate active assignment, stale `draftMeta.revision` conflict, protected draft discard conflict, or non-draft finalization |
 | 500 | Unexpected (global handler) |
 
 Validation errors use `ApiError` with `errors: [{ field, message }]`.

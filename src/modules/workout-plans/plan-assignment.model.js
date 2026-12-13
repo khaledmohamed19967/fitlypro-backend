@@ -85,10 +85,10 @@ planAssignmentSchema.index({ clientId: 1, status: 1 });
 planAssignmentSchema.index({ trainerId: 1, clientId: 1 });
 
 planAssignmentSchema.index(
-    { planId: 1, clientId: 1 },
+    { clientId: 1 },
     {
         unique: true,
-        name: 'planId_1_clientId_1_active_unique',
+        name: 'clientId_1_active_unique',
         partialFilterExpression: { status: 'active' },
     }
 );

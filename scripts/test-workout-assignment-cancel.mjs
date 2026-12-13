@@ -188,18 +188,36 @@ async function main() {
         throw new Error(`Setup assign failed: ${JSON.stringify(assignOne.json)}`);
     }
 
-    // Second active on another plan for same client (allowed)
-    const assignKeep = await request('POST', `/workout-plans/${planTwoId}/assignments`, {
+    // Second active on another plan for same client is blocked (409 CLIENT_HAS_CURRENT_PLAN)
+    const assignBlockedSecond = await request('POST', `/workout-plans/${planTwoId}/assignments`, {
         token: tokenA,
         body: {
             clientIds: [clientOne._id.toString()],
+            startDate: new Date('2026-06-01T00:00:00.000Z').toISOString(),
+            notes: 'blocked-second',
+        },
+    });
+    if (
+        assignBlockedSecond.status === 409 &&
+        assignBlockedSecond.json?.errors?.[0]?.code === 'CLIENT_HAS_CURRENT_PLAN'
+    ) {
+        pass('0. Assigning second active plan to clientOne blocked (409 CLIENT_HAS_CURRENT_PLAN)');
+    } else {
+        fail('0. Assigning second active plan blocked', JSON.stringify(assignBlockedSecond.json));
+    }
+
+    // Active assignment on another client (clientKeep) remains untouched when cancelling clientOne
+    const assignKeep = await request('POST', `/workout-plans/${planTwoId}/assignments`, {
+        token: tokenA,
+        body: {
+            clientIds: [clientKeep._id.toString()],
             startDate: new Date('2026-06-01T00:00:00.000Z').toISOString(),
             notes: 'keep-active',
         },
     });
     const assignmentKeepId = assignKeep.json?.data?.assignments?.[0]?.id;
     if (assignKeep.status !== 201 || !assignmentKeepId) {
-        throw new Error(`Second assign failed: ${JSON.stringify(assignKeep.json)}`);
+        throw new Error(`Keep assign failed: ${JSON.stringify(assignKeep.json)}`);
     }
 
     const assignmentBefore = await PlanAssignment.findById(assignmentOneId).lean();
@@ -276,30 +294,40 @@ async function main() {
         fail('6. Only target assignment is modified; other active remains', JSON.stringify(keepAfter));
     }
 
-    // Player + Client Details after cancel
-    const me = await request('GET', '/me/workout-plan', { token: tokenClient });
-    if (
-        me.status === 200 &&
-        me.json?.data?.assignment?.notes === 'keep-active' &&
-        me.json?.data?.assignment?.plan?.id === planTwoId
-    ) {
-        pass('7. Player /me still resolves remaining active assignment');
+    // Player + Client Details after cancel -> null until a new plan is assigned
+    const meNull = await request('GET', '/me/workout-plan', { token: tokenClient });
+    if (meNull.status === 200 && meNull.json?.data?.assignment === null) {
+        pass('7. Player /me returns assignment: null after active assignment cancelled');
     } else {
-        fail('7. Player /me still resolves remaining active assignment', JSON.stringify(me.json));
+        fail('7. Player /me returns assignment: null after active assignment cancelled', JSON.stringify(meNull.json));
     }
 
-    // Cancel the remaining one and verify nulls
-    await request('PATCH', `/workout-plans/${planTwoId}/assignments/${assignmentKeepId}`, {
+    // Client slot released -> assigning planTwo now succeeds
+    const reassignAfterCancel = await request('POST', `/workout-plans/${planTwoId}/assignments`, {
+        token: tokenA,
+        body: {
+            clientIds: [clientOne._id.toString()],
+            startDate: new Date('2026-06-01T00:00:00.000Z').toISOString(),
+            notes: 'reassigned-after-cancel',
+        },
+    });
+    const reassignedId = reassignAfterCancel.json?.data?.assignments?.[0]?.id;
+    const meReassigned = await request('GET', '/me/workout-plan', { token: tokenClient });
+    if (
+        reassignAfterCancel.status === 201 &&
+        meReassigned.status === 200 &&
+        meReassigned.json?.data?.assignment?.notes === 'reassigned-after-cancel' &&
+        meReassigned.json?.data?.assignment?.plan?.id === planTwoId
+    ) {
+        pass('8. Cancelling frees client slot so new plan can be assigned cleanly');
+    } else {
+        fail('8. Cancelling frees client slot', JSON.stringify({ reassignAfterCancel: reassignAfterCancel.json, meReassigned: meReassigned.json }));
+    }
+
+    await request('PATCH', `/workout-plans/${planTwoId}/assignments/${reassignedId}`, {
         token: tokenA,
         body: { status: 'cancelled' },
     });
-
-    const meNull = await request('GET', '/me/workout-plan', { token: tokenClient });
-    if (meNull.status === 200 && meNull.json?.data?.assignment === null) {
-        pass('8. Player /me returns assignment: null after all cancelled');
-    } else {
-        fail('8. Player /me returns assignment: null after all cancelled', JSON.stringify(meNull.json));
-    }
 
     const clientScoped = await request(
         'GET',
@@ -450,30 +478,20 @@ async function main() {
         fail('21. Client role → 403', 'client login failed');
     }
 
-    // Extra: if another active exists, cancellation of one leaves the other for clientKeep
+    // Extra: cancel clientKeep's planTwo, then assign planOne -> resolves cleanly in both /me and details
+    await request('PATCH', `/workout-plans/${planTwoId}/assignments/${assignmentKeepId}`, {
+        token: tokenA,
+        body: { status: 'cancelled' },
+    });
     const assignKeepClient = await request('POST', `/workout-plans/${planOneId}/assignments`, {
         token: tokenA,
         body: {
             clientIds: [clientKeep._id.toString()],
-            startDate: new Date('2026-01-01T00:00:00.000Z').toISOString(),
-            notes: 'older-keep',
-        },
-    });
-    const olderKeepId = assignKeepClient.json?.data?.assignments?.[0]?.id;
-    const assignNewerKeep = await request('POST', `/workout-plans/${planTwoId}/assignments`, {
-        token: tokenA,
-        body: {
-            clientIds: [clientKeep._id.toString()],
             startDate: new Date('2026-06-01T00:00:00.000Z').toISOString(),
-            notes: 'newer-keep',
+            notes: 'keep-replaced',
         },
     });
-    const newerKeepId = assignNewerKeep.json?.data?.assignments?.[0]?.id;
-
-    await request('PATCH', `/workout-plans/${planTwoId}/assignments/${newerKeepId}`, {
-        token: tokenA,
-        body: { status: 'cancelled' },
-    });
+    const replacedKeepId = assignKeepClient.json?.data?.assignments?.[0]?.id;
 
     const loginKeep = await request('POST', '/auth/login', {
         body: { email: clientKeep.email, password },
@@ -487,15 +505,16 @@ async function main() {
     );
 
     if (
-        meKeep.json?.data?.assignment?.notes === 'older-keep' &&
-        detailsKeep.json?.data?.assignment?.notes === 'older-keep' &&
-        detailsKeep.json?.data?.assignment?.id === olderKeepId
+        assignKeepClient.status === 201 &&
+        meKeep.json?.data?.assignment?.notes === 'keep-replaced' &&
+        detailsKeep.json?.data?.assignment?.notes === 'keep-replaced' &&
+        detailsKeep.json?.data?.assignment?.id === replacedKeepId
     ) {
-        pass('22. Cancelling one active leaves the other available');
+        pass('22. Cancelling active assignment allows replacement on another plan');
     } else {
         fail(
-            '22. Cancelling one active leaves the other available',
-            JSON.stringify({ me: meKeep.json, details: detailsKeep.json })
+            '22. Cancelling active assignment allows replacement on another plan',
+            JSON.stringify({ assign: assignKeepClient.json, me: meKeep.json, details: detailsKeep.json })
         );
     }
 

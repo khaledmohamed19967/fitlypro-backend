@@ -7,6 +7,8 @@ import mongoose from 'mongoose';
 import User from '../src/modules/users/user.model.js';
 import PlanAssignment from '../src/modules/workout-plans/plan-assignment.model.js';
 import NutritionPlanAssignment from '../src/modules/nutrition-plan-assignments/nutrition-plan-assignment.model.js';
+import ClientNutritionPlanGuard from '../src/modules/nutrition-plan-assignments/client-nutrition-plan-guard.model.js';
+import ClientInvitation from '../src/modules/client-invitations/client-invitation.model.js';
 import NutritionProfile from '../src/modules/nutrition-profiles/nutrition-profile.model.js';
 import WorkoutSession from '../src/modules/workout-plans/workout-session.model.js';
 import WorkoutSetLog from '../src/modules/workout-plans/workout-set-log.model.js';
@@ -149,6 +151,31 @@ async function main() {
         setNumber: 1,
         status: 'completed',
     });
+
+    const originalInvitationUpdateMany = ClientInvitation.updateMany;
+    ClientInvitation.updateMany = async () => { throw new Error('injected invitation revocation failure'); };
+    try {
+        await expectApiError(
+            clientService.deleteClient(client._id.toString(), trainerA._id.toString()),
+            500,
+            'Integration: invitation failure aborts client and assignment deactivation'
+        );
+    } finally {
+        ClientInvitation.updateMany = originalInvitationUpdateMany;
+    }
+    const clientAfterAbort = await User.findById(client._id);
+    const nutritionAfterAbort = await NutritionPlanAssignment.findById(nutritionActive._id);
+    const workoutAfterAbort = await PlanAssignment.findById(workoutActive._id);
+    if (clientAfterAbort?.isActive && nutritionAfterAbort?.status === 'active' && workoutAfterAbort?.status === 'active') {
+        pass('Integration: transaction rollback preserves client and both assignment states');
+    } else {
+        fail('Integration: transaction rollback preserves client and both assignment states', JSON.stringify({ active: clientAfterAbort?.isActive, nutrition: nutritionAfterAbort?.status, workout: workoutAfterAbort?.status }));
+    }
+    if (await ClientNutritionPlanGuard.exists({ trainerId: trainerA._id, clientId: client._id })) {
+        fail('Integration: failed deactivation guard state rollback', 'unexpected guard row committed');
+    } else {
+        pass('Integration: failed deactivation guard state rollback');
+    }
 
     await clientService.deleteClient(client._id.toString(), trainerA._id.toString());
 

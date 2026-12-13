@@ -1,15 +1,18 @@
 import PlanAssignment from '../workout-plans/plan-assignment.model.js';
+import ClientWorkoutPlanGuard from '../workout-plans/client-workout-plan-guard.model.js';
 import NutritionPlanAssignment from '../nutrition-plan-assignments/nutrition-plan-assignment.model.js';
+import {
+    acquireNutritionClientGuards,
+    runInNutritionPlanTransaction,
+    syncNutritionClientGuardFromSources,
+} from '../nutrition-plan-assignments/nutrition-plan-guard.helpers.js';
 import ClientInvitation from '../client-invitations/client-invitation.model.js';
 import { CLIENT_INVITATION_STATUS } from '../client-invitations/client-invitation.constants.js';
 import User from '../users/user.model.js';
 
 /**
- * Deactivation without MongoDB transactions.
- *
- * Order: cancel active assignments → revoke pending invitations → set isActive=false.
- * If persist fails after side effects, retry DELETE reconciles when assignments are
- * already cancelled (see completeClientDeactivation). Retries do not restore assignments.
+ * Client deactivation changes Nutrition, Workout, invitation, and client state in
+ * one MongoDB transaction. Historical assignments are retained as cancelled rows.
  */
 
 /**
@@ -28,22 +31,8 @@ export const countActivePlanAssignmentsForClient = async (clientId, trainerId) =
 /**
  * @param {import('mongoose').Types.ObjectId|string} clientId
  */
-export const persistClientDeactivation = async (clientId) => {
-    const result = await User.updateOne(
-        { _id: clientId, role: 'client', isActive: true },
-        { $set: { isActive: false } }
-    );
-
-    if (result.modifiedCount > 0) {
-        return { applied: true };
-    }
-
-    const user = await User.findById(clientId).select('isActive role');
-    if (user?.role === 'client' && user.isActive === false) {
-        return { applied: false };
-    }
-
-    throw new Error('Failed to persist client deactivation');
+export const persistClientDeactivation = async (clientId, trainerId) => {
+    return completeClientDeactivation(clientId, trainerId, true);
 };
 
 /**
@@ -53,10 +42,25 @@ export const persistClientDeactivation = async (clientId) => {
 export const cancelActivePlanAssignmentsForClient = async (clientId, trainerId) => {
     const filter = { clientId, trainerId, status: 'active' };
 
-    const [workoutResult, nutritionResult] = await Promise.all([
-        PlanAssignment.updateMany(filter, { $set: { status: 'cancelled' } }),
-        NutritionPlanAssignment.updateMany(filter, { $set: { status: 'cancelled' } }),
-    ]);
+    const nutritionResult = await runInNutritionPlanTransaction(async (session) => {
+        await acquireNutritionClientGuards([{ trainerId, clientId }], session);
+        const result = await NutritionPlanAssignment.updateMany(
+            filter,
+            { $set: { status: 'cancelled' } },
+            { session }
+        );
+        await syncNutritionClientGuardFromSources({ trainerId, clientId, session });
+        return result;
+    });
+    const workoutResult = await PlanAssignment.updateMany(filter, { $set: { status: 'cancelled' } });
+
+    await ClientWorkoutPlanGuard.updateMany(
+        { clientId, trainerId, state: 'active' },
+        {
+            $set: { state: 'idle', planId: null, assignmentId: null },
+            $inc: { version: 1 },
+        }
+    );
 
     return {
         workoutCancelled: workoutResult.modifiedCount,
@@ -67,7 +71,7 @@ export const cancelActivePlanAssignmentsForClient = async (clientId, trainerId) 
 /**
  * @param {import('mongoose').Types.ObjectId|string} clientId
  */
-export const revokePendingInvitationsForClient = async (clientId) => {
+export const revokePendingInvitationsForClient = async (clientId, session = null) => {
     await ClientInvitation.updateMany(
         { clientId, status: CLIENT_INVITATION_STATUS.PENDING },
         {
@@ -75,7 +79,8 @@ export const revokePendingInvitationsForClient = async (clientId) => {
                 status: CLIENT_INVITATION_STATUS.REVOKED,
                 revokedAt: new Date(),
             },
-        }
+        },
+        session ? { session } : {}
     );
 };
 
@@ -85,15 +90,41 @@ export const revokePendingInvitationsForClient = async (clientId) => {
  * @param {boolean} clientIsActive
  */
 export const completeClientDeactivation = async (clientId, trainerId, clientIsActive) => {
-    const activeAssignments = await countActivePlanAssignmentsForClient(clientId, trainerId);
+    return runInNutritionPlanTransaction(async (session) => {
+        const user = await User.findOne({ _id: clientId, role: 'client', trainer: trainerId }).session(session);
+        if (!user) throw new Error('Failed to persist client deactivation');
 
-    if (clientIsActive && activeAssignments === 0) {
-        await revokePendingInvitationsForClient(clientId);
-        await persistClientDeactivation(clientId);
-        return;
-    }
+        await acquireNutritionClientGuards([{ trainerId, clientId }], session);
+        await NutritionPlanAssignment.updateMany(
+            { clientId, trainerId, status: 'active' },
+            { $set: { status: 'cancelled' } },
+            { session }
+        );
+        await syncNutritionClientGuardFromSources({ trainerId, clientId, session });
 
-    await cancelActivePlanAssignmentsForClient(clientId, trainerId);
-    await revokePendingInvitationsForClient(clientId);
-    await persistClientDeactivation(clientId);
+        // Keep existing Workout deactivation behavior, but include its writes in
+        // the same transaction so no database state is left partially deactivated.
+        await PlanAssignment.updateMany(
+            { clientId, trainerId, status: 'active' },
+            { $set: { status: 'cancelled' } },
+            { session }
+        );
+        await ClientWorkoutPlanGuard.updateMany(
+            { clientId, trainerId, state: 'active' },
+            { $set: { state: 'idle', planId: null, assignmentId: null }, $inc: { version: 1 } },
+            { session }
+        );
+
+        // Invitations are stored in MongoDB too, so revoke them before commit.
+        await revokePendingInvitationsForClient(clientId, session);
+        if (user.isActive) {
+            const result = await User.updateOne(
+                { _id: clientId, role: 'client', trainer: trainerId, isActive: true },
+                { $set: { isActive: false } },
+                { session }
+            );
+            if (result.modifiedCount === 0) throw new Error('Failed to persist client deactivation');
+        }
+        return { applied: Boolean(user.isActive) };
+    });
 };

@@ -166,7 +166,8 @@ async function main() {
 
     await assign({ trainerId: trainerA._id, planId: planOne._id, clientId: client1._id });
 
-    await assign({ trainerId: trainerA._id, planId: planThree._id, clientId: client1._id });
+    const client5 = await createClient(trainerA._id, suffix, 'five');
+    await assign({ trainerId: trainerA._id, planId: planThree._id, clientId: client5._id });
     await assign({ trainerId: trainerA._id, planId: planThree._id, clientId: client2._id });
     await assign({ trainerId: trainerA._id, planId: planThree._id, clientId: client3._id });
 
@@ -189,10 +190,14 @@ async function main() {
         status: 'completed',
     });
 
-    await assign({ trainerId: trainerA._id, planId: planAlpha._id, clientId: client1._id });
-    await assign({ trainerId: trainerA._id, planId: planBeta._id, clientId: client2._id });
+    const client6 = await createClient(trainerA._id, suffix, 'six');
+    const client7 = await createClient(trainerA._id, suffix, 'seven');
+    const client8 = await createClient(trainerA._id, suffix, 'eight');
 
-    await assign({ trainerId: trainerA._id, planId: planArchived._id, clientId: client3._id });
+    await assign({ trainerId: trainerA._id, planId: planAlpha._id, clientId: client6._id });
+    await assign({ trainerId: trainerA._id, planId: planBeta._id, clientId: client7._id });
+
+    await assign({ trainerId: trainerA._id, planId: planArchived._id, clientId: client8._id });
 
     const planB = await createPlan(trainerB._id, `Trainer B Plan ${suffix}`);
     await assign({ trainerId: trainerB._id, planId: planB._id, clientId: clientB._id });
@@ -247,14 +252,17 @@ async function main() {
         fail('Multiple plans', JSON.stringify({ alpha: planAlpha._id, beta: planBeta._id }));
     }
 
+    // Under one-current-plan-per-client, distinct clients hold each active assignment cleanly;
+    // client1 + client4 have non-active history while each active assignment counts on its plan.
     if (
+        findPlan(listNormal.workoutPlans, planOne._id)?.assignedClientsCount === 1 &&
         findPlan(listNormal.workoutPlans, planAlpha._id)?.assignedClientsCount === 1 &&
         findPlan(listNormal.workoutPlans, planBeta._id)?.assignedClientsCount === 1 &&
         findPlan(listNormal.workoutPlans, planThree._id)?.assignedClientsCount === 3
     ) {
-        pass('Same client on different plans counted on each plan');
+        pass('Distinct active assignments per plan counted accurately alongside history');
     } else {
-        fail('Same client different plans', 'counts mismatch');
+        fail('Distinct active assignments', 'counts mismatch');
     }
 
     if (findPlan(listNormal.workoutPlans, planArchived._id)?.assignedClientsCount === 1) {
@@ -351,7 +359,7 @@ async function main() {
             { _id: cloned.id },
         ],
     });
-    await User.deleteMany({ _id: { $in: [trainerA._id, trainerB._id, client1._id, client2._id, client3._id, client4._id, clientB._id] } });
+    await User.deleteMany({ _id: { $in: [trainerA._id, trainerB._id, client1._id, client2._id, client3._id, client4._id, client5._id, client6._id, client7._id, client8._id, clientB._id] } });
     await mongoose.disconnect();
 
     const failed = results.filter((r) => !r.ok);

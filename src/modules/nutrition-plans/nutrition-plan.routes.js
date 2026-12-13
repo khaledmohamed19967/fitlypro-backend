@@ -17,7 +17,18 @@ import {
     validateCreateNutritionPlan,
     validateUpdateNutritionPlan,
     validateCloneNutritionPlan,
+    validateCreateNutritionPlanDraft,
+    validateUpdateNutritionPlanDraft,
+    validateDeleteNutritionPlanDraft,
+    validateFinalizeNutritionPlanDraft,
 } from './nutrition-plan.validator.js';
+import {
+    createNutritionPlanDraft,
+    getNutritionPlanDrafts,
+    updateNutritionPlanDraft,
+    deleteNutritionPlanDraft,
+    finalizeNutritionPlanDraft,
+} from './nutrition-plan.controller.js';
 import {
     validateCreateNutritionAssignment,
     validateCancelNutritionAssignment,
@@ -37,12 +48,22 @@ router.use(authorize('trainer', 'admin'));
 
 router.get('/summary', getNutritionPlanSummary);
 
+router.route('/drafts')
+    .get(getNutritionPlanDrafts)
+    .post(validate(validateCreateNutritionPlanDraft), createNutritionPlanDraft);
+
 router
     .route('/')
     .get(getNutritionPlans)
     .post(validate(validateCreateNutritionPlan), createNutritionPlan);
 
 router.route('/:id/clone').post(validate(validateCloneNutritionPlan), cloneNutritionPlan);
+
+router.route('/:id/draft')
+    .patch(validate(validateUpdateNutritionPlanDraft), updateNutritionPlanDraft)
+    .delete(validate(validateDeleteNutritionPlanDraft), deleteNutritionPlanDraft);
+
+router.post('/:id/finalize', validate(validateFinalizeNutritionPlanDraft), finalizeNutritionPlanDraft);
 
 router
     .route('/:id/assignments')

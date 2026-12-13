@@ -5,6 +5,10 @@ import {
     validateCreateNutritionPlan,
     validateUpdateNutritionPlan,
     validateCloneNutritionPlan,
+    validateCreateNutritionPlanDraft,
+    validateUpdateNutritionPlanDraft,
+    validateNutritionPlanDraftQuery,
+    validateFinalizeNutritionPlanDraft,
 } from './nutrition-plan.validator.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
@@ -87,6 +91,45 @@ export const getNutritionPlanById = asyncHandler(async (req, res) => {
     res.status(200).json(
         new ApiResponse(200, { nutritionPlan }, 'Nutrition plan retrieved successfully')
     );
+});
+
+export const createNutritionPlanDraft = asyncHandler(async (req, res) => {
+    const nutritionPlan = await nutritionPlanService.createNutritionPlanDraft(req.body, req.user.id);
+    res.status(201).json(new ApiResponse(201, { nutritionPlan }, 'Nutrition plan Draft created successfully'));
+});
+
+export const getNutritionPlanDrafts = asyncHandler(async (req, res) => {
+    const { error, value } = validateNutritionPlanDraftQuery.validate(req.query, {
+        abortEarly: false,
+        stripUnknown: true,
+        convert: true,
+    });
+    if (error) {
+        throw new ApiError(400, 'Validation failed', error.details.map((detail) => ({
+            field: detail.path.join('.'), message: detail.message,
+        })));
+    }
+    const result = await nutritionPlanService.listNutritionPlanDrafts(value, req.user.id);
+    res.status(200).json(new ApiResponse(200, result, 'Nutrition plan Drafts retrieved successfully'));
+});
+
+export const updateNutritionPlanDraft = asyncHandler(async (req, res) => {
+    const nutritionPlan = await nutritionPlanService.updateNutritionPlanDraft(
+        req.params.id, req.body, req.user.id
+    );
+    res.status(200).json(new ApiResponse(200, { nutritionPlan }, 'Nutrition plan Draft updated successfully'));
+});
+
+export const deleteNutritionPlanDraft = asyncHandler(async (req, res) => {
+    const result = await nutritionPlanService.deleteNutritionPlanDraft(
+        req.params.id, req.body.draftMeta.revision, req.user.id
+    );
+    res.status(200).json(new ApiResponse(200, result, 'Nutrition plan Draft deleted successfully'));
+});
+
+export const finalizeNutritionPlanDraft = asyncHandler(async (req, res) => {
+    const result = await nutritionPlanService.finalizeNutritionPlanDraft(req.params.id, req.body, req.user.id);
+    res.status(200).json(new ApiResponse(200, result, 'Nutrition plan Draft finalized and assigned successfully'));
 });
 
 /**

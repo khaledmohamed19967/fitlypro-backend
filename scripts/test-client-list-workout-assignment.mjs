@@ -330,8 +330,8 @@ async function main() {
         planId: olderPlanId,
         clientId: clientMulti._id,
         startDate: new Date('2026-01-01T00:00:00.000Z'),
-        status: 'active',
-        notes: 'older-active',
+        status: 'cancelled',
+        notes: 'older-cancelled',
     })
     await PlanAssignment.create({
         trainerId: trainer._id,
@@ -348,8 +348,8 @@ async function main() {
         planId: tieOlderPlanId,
         clientId: clientTieBreak._id,
         startDate: sharedStart,
-        status: 'active',
-        notes: 'tie-older-created-first',
+        status: 'completed',
+        notes: 'tie-older-completed',
     })
     await new Promise((resolve) => setTimeout(resolve, 15))
     await PlanAssignment.create({
@@ -461,14 +461,28 @@ async function main() {
         },
     })
 
-    // Wrong-trainerId assignment on trainer A's client (must not override trainer A's active plan)
+    // Wrong-trainerId assignment on trainer A's active client is blocked by clientId_1_active_unique,
+    // while a wrong-trainerId active assignment on paused client must not appear under trainer A.
+    let crossTrainerActiveBlocked = false
+    try {
+        await PlanAssignment.create({
+            trainerId: trainerOther._id,
+            planId: otherPlanId,
+            clientId: clientActive._id,
+            startDate: new Date('2099-01-01T00:00:00.000Z'),
+            status: 'active',
+            notes: 'cross-trainer-wrong-owner',
+        })
+    } catch (err) {
+        crossTrainerActiveBlocked = err?.code === 11000
+    }
     await PlanAssignment.create({
         trainerId: trainerOther._id,
         planId: otherPlanId,
-        clientId: clientActive._id,
+        clientId: clientPaused._id,
         startDate: new Date('2099-01-01T00:00:00.000Z'),
         status: 'active',
-        notes: 'cross-trainer-wrong-owner',
+        notes: 'cross-trainer-paused-client',
     })
 
     // --- Pagination-only trainer (isolated roster) ---
@@ -588,10 +602,10 @@ async function main() {
             multiRow?.workoutPlanAssignment?.notes === 'newer-active' &&
             multiRow.workoutPlanAssignment.plan?.id === newerPlanId
         ) {
-            pass('6. Multiple actives → newest startDate')
+            pass('6. Cancelled history + single active → returns active')
         } else {
             fail(
-                '6. Multiple actives → newest startDate',
+                '6. Cancelled history + single active → returns active',
                 JSON.stringify(multiRow?.workoutPlanAssignment)
             )
         }
@@ -687,10 +701,10 @@ async function main() {
             tieRow?.workoutPlanAssignment?.notes === 'tie-newer-created-second' &&
             tieRow.workoutPlanAssignment.plan?.id === tieNewerPlanId
         ) {
-            pass('13. Same startDate → newer createdAt wins')
+            pass('13. Same startDate → active assignment selected over completed history')
         } else {
             fail(
-                '13. Same startDate → newer createdAt wins',
+                '13. Same startDate → active assignment selected over completed history',
                 JSON.stringify(tieRow?.workoutPlanAssignment)
             )
         }
@@ -737,14 +751,16 @@ async function main() {
         }
 
         if (
+            crossTrainerActiveBlocked &&
             activeRow?.workoutPlanAssignment?.plan?.name === planPayload.name &&
-            activeRow.workoutPlanAssignment.notes === 'list-active'
+            activeRow.workoutPlanAssignment.notes === 'list-active' &&
+            pausedRow?.workoutPlanAssignment === null
         ) {
-            pass('16. Cross-trainer assignment on same clientId does not override owned plan')
+            pass('16. Cross-trainer active assignment blocked by unique index and isolated by trainerId')
         } else {
             fail(
-                '16. Cross-trainer assignment on same clientId does not override owned plan',
-                JSON.stringify(activeRow?.workoutPlanAssignment)
+                '16. Cross-trainer active assignment blocked by unique index and isolated by trainerId',
+                JSON.stringify({ crossTrainerActiveBlocked, active: activeRow?.workoutPlanAssignment, paused: pausedRow?.workoutPlanAssignment })
             )
         }
 

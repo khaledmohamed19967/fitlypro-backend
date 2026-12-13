@@ -148,12 +148,21 @@ export const buildWorkoutPlanSharedListConditions = (query) => {
  * @param {string} trainerId
  */
 export const buildWorkoutPlanListFilter = (query, trainerId) => {
-    const { status, ownership = 'trainer' } = query;
+    const { status, ownership = 'trainer', clientId } = query;
+    const effectiveOwnership = clientId && ownership === 'all' ? 'trainer' : ownership;
 
     const conditions = [
-        buildWorkoutPlanOwnershipFilter(trainerId, ownership),
+        buildWorkoutPlanOwnershipFilter(trainerId, effectiveOwnership),
         ...buildWorkoutPlanSharedListConditions(query),
     ];
+
+    if (clientId) {
+        // Client-scoped queries target trainer-owned Drafts only (active/archived plans have no draftMeta).
+        conditions.push({
+            status: 'draft',
+            'draftMeta.clientId': toTrainerObjectId(clientId),
+        });
+    }
 
     if (status) {
         conditions.push({ status });
@@ -319,6 +328,14 @@ export const normalizeWorkoutPlanInput = (input = {}) => {
         normalized.name = normalized.name.trim();
     }
 
+    if (normalized.goal === '') {
+        normalized.goal = null;
+    }
+
+    if (normalized.level === '') {
+        normalized.level = null;
+    }
+
     if (typeof normalized.description === 'string') {
         const trimmed = normalized.description.trim();
         normalized.description = trimmed || null;
@@ -334,6 +351,14 @@ export const normalizeWorkoutPlanInput = (input = {}) => {
         normalized.icon = trimmed || DEFAULT_WORKOUT_PLAN_ICON;
     }
 
+    if (normalized.draftMeta && typeof normalized.draftMeta === 'object') {
+        const nextMeta = { ...normalized.draftMeta };
+        if (nextMeta.clientId === '') {
+            nextMeta.clientId = null;
+        }
+        normalized.draftMeta = nextMeta;
+    }
+
     if (Array.isArray(normalized.workoutDays)) {
         normalized.workoutDays = normalizeWorkoutDays(
             normalized.workoutDays.map((day) => {
@@ -341,6 +366,8 @@ export const normalizeWorkoutPlanInput = (input = {}) => {
 
                 if (typeof nextDay.name === 'string') {
                     nextDay.name = nextDay.name.trim();
+                } else if (nextDay.name === null) {
+                    nextDay.name = '';
                 }
 
                 if (typeof nextDay.description === 'string') {
@@ -355,6 +382,16 @@ export const normalizeWorkoutPlanInput = (input = {}) => {
 
                     nextDay[activityField] = nextDay[activityField].map((activity) => {
                         const nextActivity = { ...activity };
+
+                        if (nextActivity.activityType === '') {
+                            nextActivity.activityType = null;
+                        }
+                        if (nextActivity.intensity === '') {
+                            nextActivity.intensity = null;
+                        }
+                        if (nextActivity.protocol === '') {
+                            nextActivity.protocol = null;
+                        }
 
                         if (typeof nextActivity.notes === 'string') {
                             const trimmed = nextActivity.notes.trim();
@@ -597,7 +634,7 @@ const mapPlanExerciseToPublic = (exercise) => ({
     sets: Array.isArray(exercise.sets)
         ? normalizeSetNumbers(exercise.sets).map(mapExerciseSetToPublic)
         : [],
-    restBetweenSets: exercise.restBetweenSets,
+    restBetweenSets: exercise.restBetweenSets ?? null,
     notes: exercise.notes ?? null,
     tempo: exercise.tempo ?? null,
     supersetWith: toIdString(exercise.supersetWith),
@@ -617,11 +654,11 @@ const mapPlanExerciseToPublic = (exercise) => ({
  */
 const mapPlanActivityToPublic = (activity) => ({
     id: toIdString(activity._id ?? activity.id),
-    activityType: activity.activityType,
+    activityType: activity.activityType ?? null,
     protocol: activity.protocol ?? undefined,
     order: activity.order,
-    durationMinutes: activity.durationMinutes,
-    intensity: activity.intensity,
+    durationMinutes: activity.durationMinutes ?? null,
+    intensity: activity.intensity ?? null,
     distanceKm: activity.distanceKm ?? null,
     targetHeartRate: activity.targetHeartRate ?? null,
     workSeconds: activity.workSeconds ?? null,
@@ -631,7 +668,7 @@ const mapPlanActivityToPublic = (activity) => ({
     exerciseId: toIdString(activity.exerciseId),
     activitySnapshot: activity.activitySnapshot
         ? {
-              name: activity.activitySnapshot.name,
+              name: activity.activitySnapshot.name ?? '',
               thumbnailUrl: activity.activitySnapshot.thumbnailUrl ?? null,
           }
         : null,
@@ -662,8 +699,34 @@ const mapWarmupActivityToPublic = (activity) => {
  */
 const mapCardioActivityToPublic = (activity) => ({
     ...mapPlanActivityToPublic(activity),
-    protocol: activity.protocol || 'continuous',
+    protocol: activity.protocol ?? null,
 });
+
+/**
+ * Resolve whether a day represents a rest day.
+ * Explicit `kind` is authoritative when set; untagged legacy records fall back to empty-day + rest name.
+ *
+ * @param {object} day
+ * @returns {boolean}
+ */
+export const isRestWorkoutDay = (day) => {
+    if (day?.kind === 'rest') return true;
+    if (day?.kind === 'training') return false;
+
+    const hasExercises = Array.isArray(day?.exercises) && day.exercises.length > 0;
+    const hasWarmups = Array.isArray(day?.warmupActivities) && day.warmupActivities.length > 0;
+    const hasCardio = Array.isArray(day?.cardioActivities) && day.cardioActivities.length > 0;
+    if (hasExercises || hasWarmups || hasCardio) {
+        return false;
+    }
+
+    const normalizedName = typeof day?.name === 'string' ? day.name.trim().toLowerCase() : '';
+    return (
+        normalizedName === 'rest' ||
+        normalizedName === 'rest day' ||
+        normalizedName.startsWith('rest ')
+    );
+};
 
 /**
  * Map embedded workout day to public API shape.
@@ -674,7 +737,8 @@ const mapCardioActivityToPublic = (activity) => ({
 const mapWorkoutDayToPublic = (day) => ({
     id: toIdString(day._id ?? day.id),
     dayNumber: day.dayNumber,
-    name: day.name,
+    kind: day.kind ?? null,
+    name: day.name ?? '',
     description: day.description ?? null,
     warmupActivities: Array.isArray(day.warmupActivities)
         ? normalizeActivityOrder(day.warmupActivities).map(mapWarmupActivityToPublic)
@@ -685,6 +749,27 @@ const mapWorkoutDayToPublic = (day) => ({
     cardioActivities: Array.isArray(day.cardioActivities)
         ? normalizeActivityOrder(day.cardioActivities).map(mapCardioActivityToPublic)
         : [],
+});
+
+/**
+ * Map trainer-only draft resume metadata with safe defaults for legacy drafts.
+ * Never include in client/player DTOs.
+ *
+ * @param {object} doc
+ * @returns {{ currentStep: number, clientId: string|null, revision: number }}
+ */
+export const mapDraftMetaToPublic = (doc) => ({
+    currentStep:
+        Number.isInteger(doc?.draftMeta?.currentStep) &&
+        doc.draftMeta.currentStep >= 0 &&
+        doc.draftMeta.currentStep <= 3
+            ? doc.draftMeta.currentStep
+            : 0,
+    clientId: toIdString(doc?.draftMeta?.clientId),
+    revision:
+        Number.isInteger(doc?.draftMeta?.revision) && doc.draftMeta.revision >= 0
+            ? doc.draftMeta.revision
+            : 0,
 });
 
 /**
@@ -711,16 +796,17 @@ export const mapWorkoutPlanToPublic = (plan) => {
         },
         templateKey: ownership.type === 'system' ? doc.templateKey ?? null : null,
         icon: doc.icon?.trim() || DEFAULT_WORKOUT_PLAN_ICON,
-        name: doc.name,
+        name: doc.name ?? '',
         description: doc.description ?? null,
-        duration: doc.duration,
-        daysPerWeek: doc.daysPerWeek,
-        goal: doc.goal,
-        level: doc.level,
+        duration: doc.duration ?? null,
+        daysPerWeek: doc.daysPerWeek ?? null,
+        goal: doc.goal ?? null,
+        level: doc.level ?? null,
         workoutDays: workoutDays.map(mapWorkoutDayToPublic),
         isTemplate: Boolean(doc.isTemplate),
         status: doc.status,
         notes: doc.notes ?? null,
+        ...(doc.status === 'draft' ? { draftMeta: mapDraftMetaToPublic(doc) } : {}),
         totalExercises: countTotalExercises(workoutDays),
         totalDays: workoutDays.length,
         createdAt: doc.createdAt,
@@ -749,17 +835,18 @@ export const mapWorkoutPlanListItem = (plan, options = {}) => {
     return {
         id: toIdString(doc._id ?? doc.id),
         icon: doc.icon?.trim() || DEFAULT_WORKOUT_PLAN_ICON,
-        name: doc.name,
-        goal: doc.goal,
-        level: doc.level,
-        duration: doc.duration,
-        daysPerWeek: doc.daysPerWeek,
+        name: doc.name ?? '',
+        goal: doc.goal ?? null,
+        level: doc.level ?? null,
+        duration: doc.duration ?? null,
+        daysPerWeek: doc.daysPerWeek ?? null,
         isTemplate: Boolean(doc.isTemplate),
         status: doc.status,
         ownership: {
             type: ownership.type,
             trainerId: ownership.trainerId,
         },
+        ...(doc.status === 'draft' ? { draftMeta: mapDraftMetaToPublic(doc) } : {}),
         assignedClientsCount,
         totalExercises: countTotalExercises(workoutDays),
         totalDays: Array.isArray(workoutDays) ? workoutDays.length : 0,
@@ -771,12 +858,16 @@ export const mapWorkoutPlanListItem = (plan, options = {}) => {
 /**
  * Build hydrated exercise summary for detail responses.
  *
- * @param {string} exerciseId
+ * @param {string|null} exerciseId
  * @param {object|null} exerciseSnapshot
  * @param {Map<string, object>} exerciseMap
- * @returns {object}
+ * @returns {object|null}
  */
 const buildHydratedExercise = (exerciseId, exerciseSnapshot, exerciseMap) => {
+    if (!exerciseId) {
+        return null;
+    }
+
     const catalog = exerciseMap.get(exerciseId);
 
     if (catalog) {
@@ -1039,6 +1130,7 @@ const mapPlayerCardioActivity = (activity) => ({
 const mapPlayerWorkoutDay = (day) => ({
     id: day.id ?? null,
     dayNumber: day.dayNumber,
+    kind: day.kind ?? null,
     name: day.name,
     description: day.description ?? null,
     warmupActivities: Array.isArray(day.warmupActivities)

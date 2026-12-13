@@ -22,6 +22,11 @@ export const WORKOUT_LEVELS = Object.freeze([
 
 export const WORKOUT_PLAN_STATUSES = Object.freeze(['draft', 'active', 'archived']);
 
+export const WORKOUT_DAY_KINDS = Object.freeze(['training', 'rest']);
+
+export const WORKOUT_PLAN_WIZARD_STEP_MIN = 0;
+export const WORKOUT_PLAN_WIZARD_STEP_MAX = 3;
+
 export const ASSIGNMENT_STATUSES = Object.freeze([
     'active',
     'completed',
@@ -49,6 +54,7 @@ export const WORKOUT_PLAN_SORT_OPTIONS = Object.freeze([
     'name-desc',
     'newest',
     'oldest',
+    'updated',
     'exercises-high',
     'exercises-low',
 ]);
