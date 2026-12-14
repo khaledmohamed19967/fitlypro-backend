@@ -1305,7 +1305,7 @@ const resolveListItemMacroGrams = (doc, computed) => {
         return null;
     }
 
-    const result = {
+    return {
         protein: roundMacroValue(protein),
         carbs: roundMacroValue(carbs),
         fat: roundMacroValue(fat),

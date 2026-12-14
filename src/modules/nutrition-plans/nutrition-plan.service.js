@@ -72,7 +72,7 @@ const assertDraftClientOwnership = async (clientId, trainerId, { session = null,
             { field: 'draftMeta.clientId', message: 'Client is deactivated', code: NUTRITION_PLAN_ERROR_CODES.CLIENT_DEACTIVATED },
         ]);
     }
-    return client._id;
+    return new mongoose.Types.ObjectId(String(client._id));
 };
 
 const buildDraftRevisionConflict = (message = 'Draft revision mismatch; reload before saving') =>
@@ -384,13 +384,13 @@ const listNutritionPlanDrafts = async ({ clientId, page, limit }, trainerId) => 
         $and: [
             buildNutritionPlanOwnershipFilter(trainerId, 'trainer'),
             { status: 'draft' },
-            ...(clientId ? [{ 'draftMeta.clientId': await assertDraftClientOwnership(clientId, trainerId) }] : []),
+            ...(clientId != null ? [{ 'draftMeta.clientId': await assertDraftClientOwnership(clientId, trainerId) }] : []),
         ],
     };
     const { docs, pagination } = await paginateCollection({
         model: NutritionPlan,
         filter,
-        sort: { updatedAt: -1 },
+        sort: { updatedAt: -1, _id: -1 },
         page,
         limit,
     });
@@ -461,7 +461,7 @@ const updateNutritionPlanDraft = async (planId, body, trainerId) => {
         }
     }
 
-    if (Object.prototype.hasOwnProperty.call(body.draftMeta, 'clientId')) {
+    if (body.draftMeta.clientId !== undefined) {
         const clientId = await assertDraftClientOwnership(body.draftMeta.clientId, trainerId);
         candidate.draftMeta.clientId = clientId;
         setFields['draftMeta.clientId'] = clientId;
@@ -502,12 +502,12 @@ const updateNutritionPlanDraft = async (planId, body, trainerId) => {
                 ? await acquireNutritionClientGuards(targets, session, { excludeDraftId: fresh._id })
                 : new Map();
             if (targetClientId) {
-                const client = await assertDraftClientOwnership(targetClientId, trainerId, { session, requireActive: true });
+                const verifiedClientId = await assertDraftClientOwnership(targetClientId, trainerId, { session, requireActive: true });
                 const slot = states.get(`${trainerId}:${targetClientId}`);
                 if (slot?.assignment) throw buildClientHasCurrentPlanError();
                 if (slot?.draft) throw buildClientHasDraftError();
-                candidate.draftMeta.clientId = client._id;
-                setFields['draftMeta.clientId'] = client._id;
+                candidate.draftMeta.clientId = verifiedClientId;
+                setFields['draftMeta.clientId'] = verifiedClientId;
             }
         }
         const updated = await NutritionPlan.findOneAndUpdate(
