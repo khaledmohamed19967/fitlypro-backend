@@ -6,6 +6,7 @@ import {
     MEAL_TYPES,
     OWNERSHIP_TYPES,
     DEFAULT_NUTRITION_PLAN_ICON,
+    NUTRITION_DRAFT_ACTIVITY_LEVELS,
     MAX_NUTRITION_DAYS,
     MAX_WEEKLY_NUTRITION_DAYS,
     MAX_MEALS_PER_DAY,
@@ -59,6 +60,14 @@ const draftMetaSchema = new mongoose.Schema(
             min: 0,
             default: 0,
             validate: { validator: Number.isInteger, message: 'Draft revision must be an integer' },
+        },
+        activityLevel: {
+            type: String,
+            enum: {
+                values: NUTRITION_DRAFT_ACTIVITY_LEVELS,
+                message: 'Invalid nutrition draft activity level',
+            },
+            default: undefined,
         },
     },
     { _id: false }

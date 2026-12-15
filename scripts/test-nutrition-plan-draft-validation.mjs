@@ -7,7 +7,7 @@ import {
     validateUpdateNutritionPlanDraft,
     validateFinalizeNutritionPlanDraft,
 } from '../src/modules/nutrition-plans/nutrition-plan.validator.js';
-import { processNutritionDaysFoodItems } from '../src/modules/nutrition-plans/nutrition-plan.helpers.js';
+import { mapNutritionPlanToDetail, processNutritionDaysFoodItems } from '../src/modules/nutrition-plans/nutrition-plan.helpers.js';
 import { mapPlayerNutritionPlan } from '../src/modules/nutrition-plan-assignments/nutrition-plan-assignment.helpers.js';
 
 const trainerId = new mongoose.Types.ObjectId();
@@ -73,3 +73,40 @@ const playerPlan = mapPlayerNutritionPlan({
 });
 assert.equal(Object.hasOwn(playerPlan, 'draftMeta'), false);
 console.log('PASS: player DTO omits draftMeta');
+
+assert.equal(accepts(validateCreateNutritionPlanDraft, {
+    draftMeta: { currentStep: 1, activityLevel: 'very_active' },
+}), true);
+assert.equal(accepts(validateUpdateNutritionPlanDraft, {
+    draftMeta: { revision: 2, activityLevel: 'lightly_active' },
+}), true);
+assert.equal(accepts(validateUpdateNutritionPlanDraft, {
+    draftMeta: { revision: 2, activityLevel: null },
+}), true);
+assert.equal(rejects(validateCreateNutritionPlanDraft, {
+    draftMeta: { activityLevel: 'sedentary' },
+}), true);
+assert.equal(rejects(validateUpdateNutritionPlanDraft, {
+    draftMeta: { revision: 1, activityLevel: 'extra_active' },
+}), true);
+
+const withActivity = mapNutritionPlanToDetail({
+    _id: new mongoose.Types.ObjectId(),
+    status: 'draft',
+    name: 'Draft',
+    nutritionDays: [],
+    draftMeta: { clientId: null, currentStep: 1, revision: 4, activityLevel: 'very_active' },
+});
+assert.equal(withActivity.draftMeta.activityLevel, 'very_active');
+assert.equal(withActivity.draftMeta.currentStep, 1);
+assert.equal(withActivity.draftMeta.revision, 4);
+
+const legacyDraft = mapNutritionPlanToDetail({
+    _id: new mongoose.Types.ObjectId(),
+    status: 'draft',
+    name: 'Legacy',
+    nutritionDays: [],
+    draftMeta: { clientId: null, currentStep: 0, revision: 0 },
+});
+assert.equal(Object.hasOwn(legacyDraft.draftMeta, 'activityLevel'), false);
+console.log('PASS: Draft activity level is validated and returned only when stored');

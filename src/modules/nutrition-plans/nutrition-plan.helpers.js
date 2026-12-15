@@ -12,7 +12,7 @@ import {
     calculateFoodItemMacros,
     validatePlanFoodItemUnit,
 } from './nutrition-plan.calculations.js';
-import { DEFAULT_NUTRITION_PLAN_ICON, MAX_NUTRITION_DAYS, MAX_WEEKLY_NUTRITION_DAYS, SCHEDULE_MODES, DEFAULT_SCHEDULE_MODE } from './nutrition-plan.constants.js';
+import { DEFAULT_NUTRITION_PLAN_ICON, MAX_NUTRITION_DAYS, MAX_WEEKLY_NUTRITION_DAYS, SCHEDULE_MODES, DEFAULT_SCHEDULE_MODE, NUTRITION_DRAFT_ACTIVITY_LEVELS } from './nutrition-plan.constants.js';
 
 /**
  * @param {import('mongoose').Types.ObjectId|string} trainerId
@@ -1162,6 +1162,31 @@ const mapNutritionDayToPublic = (day) => {
  * @param {import('mongoose').Document|object} plan
  * @returns {object|null}
  */
+const NUTRITION_DRAFT_ACTIVITY_LEVEL_SET = new Set(NUTRITION_DRAFT_ACTIVITY_LEVELS);
+
+/**
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+export const readNutritionDraftActivityLevel = (value) => (
+    NUTRITION_DRAFT_ACTIVITY_LEVEL_SET.has(value) ? value : null
+);
+
+/**
+ * @param {object|null|undefined} draftMeta
+ * @returns {object}
+ */
+const mapDraftMetaToPublic = (draftMeta) => {
+    const result = {
+        clientId: toIdString(draftMeta?.clientId),
+        currentStep: draftMeta?.currentStep ?? 0,
+        revision: draftMeta?.revision ?? 0,
+    };
+    const activityLevel = readNutritionDraftActivityLevel(draftMeta?.activityLevel);
+    if (activityLevel) result.activityLevel = activityLevel;
+    return result;
+};
+
 export const mapNutritionPlanToPublic = (plan) => {
     if (!plan) {
         return null;
@@ -1207,11 +1232,7 @@ export const mapNutritionPlanToPublic = (plan) => {
         updatedAt: doc.updatedAt,
     };
     if (doc.status === 'draft') {
-        result.draftMeta = {
-            clientId: toIdString(doc.draftMeta?.clientId),
-            currentStep: doc.draftMeta?.currentStep ?? 0,
-            revision: doc.draftMeta?.revision ?? 0,
-        };
+        result.draftMeta = mapDraftMetaToPublic(doc.draftMeta);
     }
     return result;
 };
@@ -1357,11 +1378,7 @@ export const mapNutritionPlanListItem = (plan) => {
         updatedAt: doc.updatedAt,
     };
     if (doc.status === 'draft') {
-        result.draftMeta = {
-            clientId: toIdString(doc.draftMeta?.clientId),
-            currentStep: doc.draftMeta?.currentStep ?? 0,
-            revision: doc.draftMeta?.revision ?? 0,
-        };
+        result.draftMeta = mapDraftMetaToPublic(doc.draftMeta);
     }
     return result;
 };

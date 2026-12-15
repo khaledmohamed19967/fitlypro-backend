@@ -14,6 +14,7 @@ import {
     MAX_VITAMINS,
     MAX_INSTRUCTION_LENGTH,
     SCHEDULE_MODES,
+    NUTRITION_DRAFT_ACTIVITY_LEVELS,
     DEFAULT_SCHEDULE_MODE,
 } from './nutrition-plan.constants.js';
 import {
@@ -364,9 +365,15 @@ export const validateUpdateNutritionPlan = Joi.object({
     return value;
 });
 
+const draftActivityLevelSchema = Joi.string()
+    .valid(...NUTRITION_DRAFT_ACTIVITY_LEVELS)
+    .optional()
+    .allow(null);
+
 const draftMetaCreateSchema = Joi.object({
     clientId: objectIdSchema.optional().allow(null),
     currentStep: nonNegativeInteger.optional(),
+    activityLevel: draftActivityLevelSchema,
     revision: Joi.forbidden(),
     trainerId: Joi.forbidden(),
     ownership: Joi.forbidden(),
@@ -375,6 +382,7 @@ const draftMetaCreateSchema = Joi.object({
 const draftMetaUpdateSchema = Joi.object({
     clientId: objectIdSchema.optional().allow(null),
     currentStep: nonNegativeInteger.optional(),
+    activityLevel: draftActivityLevelSchema,
     revision: nonNegativeInteger.required().messages({
         'any.required': 'Expected draft revision is required',
         'number.base': 'Expected draft revision must be a non-negative integer',

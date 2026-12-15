@@ -34,6 +34,7 @@ import {
     deepClonePlanInstructionEntries,
     isSystemNutritionPlan,
     mapNutritionPlanToDetail,
+    readNutritionDraftActivityLevel,
     mapNutritionPlanListItem,
     validateScheduleModeConstraints,
     resolveScheduleMode,
@@ -346,6 +347,9 @@ const createNutritionPlanDraft = async (body, trainerId) => {
             clientId,
             currentStep: body.draftMeta?.currentStep ?? 0,
             revision: 0,
+            ...(readNutritionDraftActivityLevel(body.draftMeta?.activityLevel)
+                ? { activityLevel: body.draftMeta.activityLevel }
+                : {}),
         },
     });
     validateDraftSchedule(plan);
@@ -418,6 +422,7 @@ const updateNutritionPlanDraft = async (planId, body, trainerId) => {
     const candidate = new NutritionPlan(existing.toObject({ virtuals: false }));
     if (!candidate.draftMeta) candidate.draftMeta = { clientId: null, currentStep: 0, revision: 0 };
     const setFields = {};
+    const unsetFields = {};
     const assignField = (source, target = source, transform = (value) => value) => {
         if (normalized[source] !== undefined) {
             const value = transform(normalized[source]);
@@ -470,6 +475,16 @@ const updateNutritionPlanDraft = async (planId, body, trainerId) => {
         candidate.draftMeta.currentStep = body.draftMeta.currentStep;
         setFields['draftMeta.currentStep'] = body.draftMeta.currentStep;
     }
+    if (body.draftMeta.activityLevel !== undefined) {
+        const activityLevel = readNutritionDraftActivityLevel(body.draftMeta.activityLevel);
+        if (activityLevel) {
+            candidate.draftMeta.activityLevel = activityLevel;
+            setFields['draftMeta.activityLevel'] = activityLevel;
+        } else {
+            candidate.draftMeta.activityLevel = undefined;
+            unsetFields['draftMeta.activityLevel'] = 1;
+        }
+    }
 
     validateDraftSchedule(candidate);
     applyPlanDenormalizedCounters(candidate);
@@ -517,7 +532,11 @@ const updateNutritionPlanDraft = async (planId, body, trainerId) => {
                 status: 'draft',
                 ...draftRevisionCondition(expectedRevision),
             },
-            { $set: setFields, $inc: { 'draftMeta.revision': 1 } },
+            {
+                $set: setFields,
+                $inc: { 'draftMeta.revision': 1 },
+                ...(Object.keys(unsetFields).length ? { $unset: unsetFields } : {}),
+            },
             { new: true, timestamps: true, ...(session ? { session } : {}) }
         );
         if (!updated) await resolveDraftMutationMiss(existing._id, trainerId, session);
