@@ -159,6 +159,20 @@ avatarUploadSchema.pre('validate', function validateAvatarScopeAndKey() {
                 'Trainer avatar object key does not match trainer scope'
             );
         }
+    } else if (this.scope === AVATAR_UPLOAD_SCOPES.TRAINER_SELF) {
+        if (this.invitationId != null) {
+            this.invalidate(
+                'invitationId',
+                'Coach avatar upload cannot include an invitation ID'
+            );
+        }
+        const expectedPrefix = `${AVATAR_KEY_PREFIX}self/${this.trainerId}/${this.uploadId}.`;
+        if (!this.objectKey || !this.objectKey.startsWith(expectedPrefix)) {
+            this.invalidate(
+                'objectKey',
+                'Coach avatar object key does not match trainer self scope'
+            );
+        }
     }
 
     if (this.expiresAt && this.issuedAt && this.expiresAt <= this.issuedAt) {

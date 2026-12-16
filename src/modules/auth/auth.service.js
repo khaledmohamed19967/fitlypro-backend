@@ -4,7 +4,12 @@ import { checkEmailUnique, checkUserActive } from '../users/user.helpers.js';
 import { verifyPassword, findUserForAuth, findUserByIdWithPassword } from './auth.helpers.js';
 import { resolvePublicRegistrationRole } from './auth.registration-role.js';
 import { ApiError } from '../../utils/ApiError.js';
-import { attachSignedAvatarToProfile } from '../avatars/avatar-upload.service.js';
+import {
+    attachSignedAvatarToProfile,
+    clearTrainerSelfAvatar,
+    confirmAndAssignTrainerSelfAvatar,
+    createTrainerSelfAvatarUploadIntent,
+} from '../avatars/avatar-upload.service.js';
 
 // =========================================================================
 // Service Methods
@@ -143,6 +148,19 @@ const updateProfile = async (userId, updateData) => {
 /**
  * Update user password
  */
+const createSelfAvatarUploadIntent = async (trainerId, body) =>
+    createTrainerSelfAvatarUploadIntent({
+        trainerId,
+        fileName: body.fileName,
+        contentType: body.contentType,
+        size: body.size,
+    });
+
+const confirmSelfAvatarUpload = async (trainerId, uploadId) =>
+    confirmAndAssignTrainerSelfAvatar({ trainerId, uploadId });
+
+const clearSelfAvatar = async (trainerId) => clearTrainerSelfAvatar({ trainerId });
+
 const updatePassword = async (userId, currentPassword, newPassword) => {
     // 1. Find user with password
     const user = await findUserByIdWithPassword(userId);
@@ -165,4 +183,7 @@ export default {
     getProfile,
     updateProfile,
     updatePassword,
+    createSelfAvatarUploadIntent,
+    confirmSelfAvatarUpload,
+    clearSelfAvatar,
 };

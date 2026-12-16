@@ -55,6 +55,30 @@ const updateProfile = asyncHandler(async (req, res) => {
     );
 });
 
+const createSelfAvatarUploadIntent = asyncHandler(async (req, res) => {
+    const result = await authService.createSelfAvatarUploadIntent(req.user._id, req.body);
+    res.status(201).json(
+        new ApiResponse(201, result, 'Avatar upload intent created successfully')
+    );
+});
+
+const confirmSelfAvatarUpload = asyncHandler(async (req, res) => {
+    const result = await authService.confirmSelfAvatarUpload(
+        req.user._id,
+        req.params.uploadId
+    );
+    res.status(200).json(
+        new ApiResponse(200, result, 'Profile avatar updated successfully')
+    );
+});
+
+const clearSelfAvatar = asyncHandler(async (req, res) => {
+    const result = await authService.clearSelfAvatar(req.user._id);
+    res.status(200).json(
+        new ApiResponse(200, result, 'Profile avatar removed successfully')
+    );
+});
+
 /**
  * Update user password
  * @route   PUT /api/v1/auth/password
@@ -79,4 +103,7 @@ export default {
     getProfile,
     updateProfile,
     updatePassword,
+    createSelfAvatarUploadIntent,
+    confirmSelfAvatarUpload,
+    clearSelfAvatar,
 };

@@ -130,7 +130,7 @@ const userSchema = new mongoose.Schema(
             validate: {
                 validator(value) {
                     if (value == null || value === '') return true;
-                    return /^profile-avatars\/(trainer|prospect)\/[a-f0-9]{24}\/[0-9a-f-]{36}\.(jpg|png)$/i.test(
+                    return /^profile-avatars\/(trainer|prospect|self)\/[a-f0-9]{24}\/[0-9a-f-]{36}\.(jpg|png)$/i.test(
                         value
                     );
                 },

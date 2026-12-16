@@ -2,6 +2,7 @@ import config from '../../config/index.js';
 
 export const AVATAR_UPLOAD_SCOPES = Object.freeze({
     TRAINER_CLIENT_CREATE: 'trainer_client_create',
+    TRAINER_SELF: 'trainer_self',
     PROSPECT_REGISTRATION: 'prospect_registration',
 });
 

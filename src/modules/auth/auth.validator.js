@@ -110,7 +110,7 @@ export const validateLogin = Joi.object({
 
 /**
  * Update current user profile (self-service).
- * Avatar/photo is not supported by the User model yet.
+ * Coach profile pictures use dedicated avatar intent endpoints, not this payload.
  */
 export const validateUpdateProfile = Joi.object({
     firstName: Joi.string().min(2).max(50).trim().optional(),

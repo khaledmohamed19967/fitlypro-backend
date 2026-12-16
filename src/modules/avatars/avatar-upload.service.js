@@ -34,6 +34,9 @@ const buildAvatarObjectKey = ({ scope, trainerId, invitationId, uploadId, conten
     if (scope === AVATAR_UPLOAD_SCOPES.PROSPECT_REGISTRATION) {
         return `${AVATAR_KEY_PREFIX}prospect/${invitationId}/${uploadId}.${ext}`;
     }
+    if (scope === AVATAR_UPLOAD_SCOPES.TRAINER_SELF) {
+        return `${AVATAR_KEY_PREFIX}self/${trainerId}/${uploadId}.${ext}`;
+    }
     return `${AVATAR_KEY_PREFIX}trainer/${trainerId}/${uploadId}.${ext}`;
 };
 
@@ -167,6 +170,134 @@ const createIntentRecord = async ({
     };
 };
 
+export const createTrainerSelfAvatarUploadIntent = async ({
+    trainerId,
+    fileName,
+    contentType,
+    size,
+}) => {
+    if (!isValidObjectId(trainerId)) {
+        throw new ApiError(400, 'Invalid trainer ID');
+    }
+    const trainer = await User.findById(trainerId).select('_id role isActive');
+    if (!trainer || trainer.role !== 'trainer' || trainer.isActive === false) {
+        throw new ApiError(403, 'Only an active trainer can upload a profile avatar');
+    }
+    return createIntentRecord({
+        scope: AVATAR_UPLOAD_SCOPES.TRAINER_SELF,
+        trainerId: trainer._id,
+        invitationId: null,
+        fileName,
+        contentType,
+        size,
+    });
+};
+
+const selfAvatarKeyForTrainer = (trainerId) =>
+    new RegExp(
+        `^${AVATAR_KEY_PREFIX}self/${trainerId}/[0-9a-f-]{36}\\.(jpg|png)$`,
+        'i'
+    );
+
+const deleteReplacedSelfAvatar = async ({ trainerId, previousKey, assignedKey }) => {
+    if (!previousKey || previousKey === assignedKey) return;
+    if (!selfAvatarKeyForTrainer(trainerId).test(previousKey)) return;
+    const current = await User.findById(trainerId).select('+avatarKey').lean();
+    if (!current || current.avatarKey === previousKey) return;
+    try {
+        await r2Storage.deleteObject({ key: previousKey });
+    } catch (error) {
+        console.error('[avatar] previous coach avatar cleanup failed', {
+            trainerId: String(trainerId),
+            message: error?.message || 'unknown error',
+        });
+    }
+};
+
+export const confirmAndAssignTrainerSelfAvatar = async ({ trainerId, uploadId }) => {
+    const existing = await AvatarUpload.findOne({ uploadId });
+    assertUploadMatchesScope(existing, {
+        scope: AVATAR_UPLOAD_SCOPES.TRAINER_SELF,
+        trainerId,
+    });
+
+    if (existing.status === 'consumed') {
+        const user = await User.findById(trainerId).select('+avatarKey');
+        if (user && user.avatarKey === existing.objectKey) {
+            return attachSignedAvatarToProfile(user.getPublicProfile(), user.avatarKey);
+        }
+        throw new ApiError(409, 'Avatar upload has already been consumed');
+    }
+
+    await confirmAvatarUpload({
+        uploadId,
+        scope: AVATAR_UPLOAD_SCOPES.TRAINER_SELF,
+        trainerId,
+    });
+
+    const claimed = await claimConfirmedAvatarUpload({
+        uploadId,
+        scope: AVATAR_UPLOAD_SCOPES.TRAINER_SELF,
+        trainerId,
+    });
+
+    const user = await User.findById(trainerId).select('+avatarKey');
+    if (!user || user.role !== 'trainer') {
+        await releaseClaimedAvatarUpload({
+            uploadId: claimed.uploadId,
+            claimedAt: claimed.consumedAt,
+        });
+        throw new ApiError(403, 'Only an active trainer can upload a profile avatar');
+    }
+
+    const previousKey = user.avatarKey || null;
+    user.avatarKey = claimed.objectKey;
+    try {
+        await user.save();
+    } catch (error) {
+        await releaseClaimedAvatarUpload({
+            uploadId: claimed.uploadId,
+            claimedAt: claimed.consumedAt,
+        });
+        throw error;
+    }
+
+    await linkConsumedAvatarUpload({
+        uploadId: claimed.uploadId,
+        userId: user._id,
+    }).catch((error) => {
+        console.error('[avatar] could not link consumed coach avatar upload', {
+            trainerId: String(trainerId),
+            message: error?.message || 'unknown error',
+        });
+    });
+    await deleteReplacedSelfAvatar({
+        trainerId,
+        previousKey,
+        assignedKey: claimed.objectKey,
+    });
+    return attachSignedAvatarToProfile(user.getPublicProfile(), user.avatarKey);
+};
+
+export const clearTrainerSelfAvatar = async ({ trainerId }) => {
+    const user = await User.findById(trainerId).select('+avatarKey');
+    if (!user || user.role !== 'trainer') {
+        throw new ApiError(403, 'Only an active trainer can upload a profile avatar');
+    }
+    const previousKey = user.avatarKey || null;
+    if (!previousKey) {
+        return attachSignedAvatarToProfile(user.getPublicProfile(), null);
+    }
+    user.avatarKey = null;
+    await user.save();
+    await deleteReplacedSelfAvatar({
+        trainerId,
+        previousKey,
+        assignedKey: null,
+    });
+    return attachSignedAvatarToProfile(user.getPublicProfile(), null);
+};
+
 export const createTrainerAvatarUploadIntent = async ({
     trainerId,
     fileName,
@@ -221,7 +352,10 @@ const assertUploadMatchesScope = (upload, { scope, trainerId, invitationId }) =>
     if (upload.scope !== scope) {
         throw new ApiError(403, 'Avatar upload does not belong to this workflow');
     }
-    if (scope === AVATAR_UPLOAD_SCOPES.TRAINER_CLIENT_CREATE) {
+    if (
+        scope === AVATAR_UPLOAD_SCOPES.TRAINER_CLIENT_CREATE ||
+        scope === AVATAR_UPLOAD_SCOPES.TRAINER_SELF
+    ) {
         if (String(upload.trainerId) !== String(trainerId)) {
             throw new ApiError(403, 'You do not have access to this avatar upload');
         }
@@ -444,9 +578,9 @@ export const claimConfirmedAvatarUpload = async ({
         {
             _id: prechecked._id,
             scope,
-            ...(scope === AVATAR_UPLOAD_SCOPES.TRAINER_CLIENT_CREATE
-                ? { trainerId }
-                : { invitationId }),
+            ...(scope === AVATAR_UPLOAD_SCOPES.PROSPECT_REGISTRATION
+                ? { invitationId }
+                : { trainerId }),
             status: 'confirmed',
             consumedAt: null,
             $or: [{ consumeExpiresAt: null }, { consumeExpiresAt: { $gt: now } }],
