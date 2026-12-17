@@ -208,6 +208,21 @@ const userSchema = new mongoose.Schema(
             type: String,
             maxlength: [500, 'Medical conditions cannot exceed 500 characters'],
         },
+        medicalConditionOptionIds: {
+            type: [
+                {
+                    type: mongoose.Schema.Types.ObjectId,
+                    ref: 'HealthReferenceOption',
+                },
+            ],
+            default: [],
+        },
+        medicalConditionOther: {
+            type: String,
+            trim: true,
+            maxlength: [500, 'Medical condition details cannot exceed 500 characters'],
+            default: null,
+        },
         injuries: {
             type: String,
             maxlength: [500, 'Injuries cannot exceed 500 characters'],
@@ -383,6 +398,10 @@ userSchema.methods.getPublicProfile = function () {
         endDate: this.endDate,
         additionalNotes: this.additionalNotes,
         medicalConditions: this.medicalConditions,
+        medicalConditionOptionIds: (this.medicalConditionOptionIds ?? []).map((id) =>
+            id.toString()
+        ),
+        medicalConditionOther: this.medicalConditionOther ?? null,
         injuries: this.injuries,
         injuryAreaOptionIds: (this.injuryAreaOptionIds ?? []).map((id) =>
             id.toString()

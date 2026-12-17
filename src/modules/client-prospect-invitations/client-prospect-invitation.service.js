@@ -328,10 +328,18 @@ const validateProspectHealthOptionIds = async (payload) => {
         fieldName: 'dietaryRestrictionOptionIds',
     });
 
+    const medicalConditionOptionIds = await validateHealthOptionIdsForCategory({
+        category: 'medical_condition',
+        requestedIds: payload.medicalConditionOptionIds,
+        existingIds: [],
+        fieldName: 'medicalConditionOptionIds',
+    });
+
     return {
         injuryAreaOptionIds,
         allergyOptionIds,
         dietaryRestrictionOptionIds,
+        medicalConditionOptionIds,
     };
 };
 
@@ -429,6 +437,12 @@ const registerFromProspectInvitation = async (rawToken, registrationData) => {
                 ? null
                 : registrationData.injuryDetails;
 
+        const medicalConditionOther =
+            registrationData.medicalConditionOther === '' ||
+            registrationData.medicalConditionOther == null
+                ? null
+                : registrationData.medicalConditionOther;
+
         const requestDoc = await ClientRegistrationRequest.create({
             invitationId: claimed._id,
             trainerId: claimed.trainerId,
@@ -454,6 +468,11 @@ const registerFromProspectInvitation = async (rawToken, registrationData) => {
             endDate: registrationData.endDate,
             additionalNotes: registrationData.additionalNotes,
             medicalConditions: registrationData.medicalConditions,
+            medicalConditionOptionIds:
+                healthIds.medicalConditionOptionIds !== undefined
+                    ? healthIds.medicalConditionOptionIds
+                    : [],
+            medicalConditionOther,
             injuries: registrationData.injuries,
             injuryAreaOptionIds:
                 healthIds.injuryAreaOptionIds !== undefined

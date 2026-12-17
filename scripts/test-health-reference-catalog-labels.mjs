@@ -89,6 +89,31 @@ check('seed has 17 body areas with approved labels', () => {
     }
 });
 
+check('seed has 15 medical conditions', () => {
+    const conditions = HEALTH_REFERENCE_SEED_OPTIONS.filter(
+        (o) => o.category === 'medical_condition'
+    );
+    assert.equal(conditions.length, 15);
+    const codes = conditions.map((o) => o.code);
+    assert.deepEqual(codes, [
+        'type_1_diabetes',
+        'type_2_diabetes',
+        'thyroid_disorder',
+        'hypertension',
+        'heart_condition',
+        'asthma',
+        'chronic_respiratory_condition',
+        'epilepsy',
+        'multiple_sclerosis',
+        'gerd',
+        'ibs',
+        'ibd',
+        'kidney_disease',
+        'liver_disease',
+        'anemia',
+    ]);
+});
+
 check('seed dietary labels unchanged', () => {
     const dietary = HEALTH_REFERENCE_SEED_OPTIONS.filter(
         (o) => o.category === 'dietary_restriction'
@@ -130,7 +155,7 @@ await mongoose.connect(process.env.APP_DB_URL);
 assert.equal(mongoose.connection.name, 'test');
 
 const total = await HealthReferenceOption.countDocuments();
-assert.equal(total, 34);
+assert.equal(total, 49);
 
 for (const [code, label] of Object.entries(EXPECTED_ALLERGY)) {
     const doc = await HealthReferenceOption.findOne({

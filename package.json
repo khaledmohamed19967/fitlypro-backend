@@ -28,6 +28,7 @@
     "test:phone-stale-metadata": "node scripts/test-phone-stale-metadata.mjs",
     "test": "echo \"Error: no test specified\" && exit 1",
     "test:client-profile-update": "node scripts/test-client-profile-update.mjs",
+    "test:medical-conditions": "node scripts/test-medical-condition-reference.mjs",
     "test:client-subscription-update-helpers": "node scripts/test-client-subscription-update-helpers.mjs",
     "test:client-subscription-update": "node scripts/test-client-subscription-update.mjs --target=testing",
     "test:client-prospect-invitation-phone": "node scripts/test-client-prospect-invitation-phone.mjs",

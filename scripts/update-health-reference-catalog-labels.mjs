@@ -16,7 +16,7 @@ import mongoose from 'mongoose';
 import HealthReferenceOption from '../src/modules/health-reference/health-reference.model.js';
 import { HEALTH_REFERENCE_LABEL_UPDATES } from '../src/modules/health-reference/health-reference.seed-data.js';
 
-const EXPECTED_TOTAL = 34;
+const EXPECTED_TOTAL = 49;
 const EXPECTED_UPDATES = 26;
 const EXPECTED_DIETARY = 8;
 

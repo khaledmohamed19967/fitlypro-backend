@@ -44,6 +44,23 @@ export const HEALTH_REFERENCE_SEED_OPTIONS = Object.freeze([
     { category: 'body_area', code: 'right_elbow', label: 'Right Elbow Pain', sortOrder: 150 },
     { category: 'body_area', code: 'abdomen', label: 'Abdominal Pain', sortOrder: 160 },
     { category: 'body_area', code: 'chest', label: 'Chest Pain', sortOrder: 170 },
+
+    // --- Medical conditions ---
+    { category: 'medical_condition', code: 'type_1_diabetes', label: 'Type 1 Diabetes', sortOrder: 10 },
+    { category: 'medical_condition', code: 'type_2_diabetes', label: 'Type 2 Diabetes', sortOrder: 20 },
+    { category: 'medical_condition', code: 'thyroid_disorder', label: 'Thyroid Disorder', sortOrder: 30 },
+    { category: 'medical_condition', code: 'hypertension', label: 'Hypertension (High Blood Pressure)', sortOrder: 40 },
+    { category: 'medical_condition', code: 'heart_condition', label: 'Heart Condition', sortOrder: 50 },
+    { category: 'medical_condition', code: 'asthma', label: 'Asthma', sortOrder: 60 },
+    { category: 'medical_condition', code: 'chronic_respiratory_condition', label: 'Chronic Respiratory Condition', sortOrder: 70 },
+    { category: 'medical_condition', code: 'epilepsy', label: 'Epilepsy', sortOrder: 80 },
+    { category: 'medical_condition', code: 'multiple_sclerosis', label: 'Multiple Sclerosis', sortOrder: 90 },
+    { category: 'medical_condition', code: 'gerd', label: 'GERD (Acid Reflux)', sortOrder: 100 },
+    { category: 'medical_condition', code: 'ibs', label: 'Irritable Bowel Syndrome (IBS)', sortOrder: 110 },
+    { category: 'medical_condition', code: 'ibd', label: 'Inflammatory Bowel Disease (IBD)', sortOrder: 120 },
+    { category: 'medical_condition', code: 'kidney_disease', label: 'Kidney Disease', sortOrder: 130 },
+    { category: 'medical_condition', code: 'liver_disease', label: 'Liver Disease', sortOrder: 140 },
+    { category: 'medical_condition', code: 'anemia', label: 'Anemia', sortOrder: 150 },
 ]);
 
 /** Label-only patch set for scoped catalog updates (excludes dietary). */

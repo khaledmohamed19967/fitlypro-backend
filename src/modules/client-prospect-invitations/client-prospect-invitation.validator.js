@@ -195,6 +195,16 @@ export const validateProspectRegistration = Joi.object({
             'string.max': 'Medical conditions cannot exceed 500 characters',
         }),
 
+    medicalConditionOptionIds: healthOptionIdList,
+    medicalConditionOther: Joi.string()
+        .max(500)
+        .trim()
+        .allow('', null)
+        .optional()
+        .messages({
+            'string.max': 'Medical condition details cannot exceed 500 characters',
+        }),
+
     injuries: Joi.string()
         .max(500)
         .trim()

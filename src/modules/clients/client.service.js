@@ -194,6 +194,30 @@ const rollbackNewlyCreatedClient = async (clientId, trainerId) => {
     await User.findByIdAndDelete(clientId);
 };
 
+const applyMedicalConditionUpdates = async (
+    client,
+    { medicalConditionOptionIds, medicalConditionOther }
+) => {
+    if (medicalConditionOptionIds !== undefined) {
+        const validated = await validateHealthOptionIdsForCategory({
+            category: 'medical_condition',
+            requestedIds: medicalConditionOptionIds,
+            existingIds: (client.medicalConditionOptionIds ?? []).map((id) =>
+                id.toString()
+            ),
+            fieldName: 'medicalConditionOptionIds',
+        });
+        client.medicalConditionOptionIds = mapInjuryAreaIdsToObjectIds(validated ?? []);
+    }
+
+    if (medicalConditionOther !== undefined) {
+        client.medicalConditionOther =
+            medicalConditionOther === '' || medicalConditionOther == null
+                ? null
+                : String(medicalConditionOther).trim();
+    }
+};
+
 const applyInjuryUpdates = async (client, { injuryAreaOptionIds, injuryDetails }) => {
     if (injuryAreaOptionIds !== undefined) {
         const validated = await validateHealthOptionIdsForCategory({
@@ -244,6 +268,8 @@ const createClient = async (clientData, trainerId) => {
         dietaryRestrictionOptionIds,
         injuryAreaOptionIds,
         injuryDetails,
+        medicalConditionOptionIds,
+        medicalConditionOther,
         packageDuration,
         avatarUploadId,
         startDate: _ignoredStartDate,
@@ -289,6 +315,13 @@ const createClient = async (clientData, trainerId) => {
         requestedIds: injuryAreaOptionIds,
         existingIds: [],
         fieldName: 'injuryAreaOptionIds',
+    });
+
+    const validatedMedicalConditionIds = await validateHealthOptionIdsForCategory({
+        category: 'medical_condition',
+        requestedIds: medicalConditionOptionIds,
+        existingIds: [],
+        fieldName: 'medicalConditionOptionIds',
     });
 
     const nutritionCreateBody = {};
@@ -358,6 +391,14 @@ const createClient = async (clientData, trainerId) => {
         // Additional information (optional)
         additionalNotes: restClientData.additionalNotes,
         medicalConditions: restClientData.medicalConditions,
+        medicalConditionOptionIds:
+            validatedMedicalConditionIds !== undefined
+                ? mapInjuryAreaIdsToObjectIds(validatedMedicalConditionIds)
+                : undefined,
+        medicalConditionOther:
+            medicalConditionOther === '' || medicalConditionOther == null
+                ? null
+                : medicalConditionOther,
         injuries: restClientData.injuries,
         injuryAreaOptionIds:
             validatedInjuryAreaIds !== undefined
@@ -371,6 +412,9 @@ const createClient = async (clientData, trainerId) => {
 
     if (userData.injuryAreaOptionIds === undefined) {
         delete userData.injuryAreaOptionIds;
+    }
+    if (userData.medicalConditionOptionIds === undefined) {
+        delete userData.medicalConditionOptionIds;
     }
 
     let client;
@@ -650,6 +694,7 @@ const updateClient = async (clientId, updateData, trainerId = null) => {
     const client = await loadClientForCoachMutation(clientId, trainerId);
 
     await applyInjuryUpdates(client, updateData);
+    await applyMedicalConditionUpdates(client, updateData);
     applyAllowlistedUserUpdates(client, updateData, CLIENT_FULL_UPDATE_FIELDS);
 
     const { avatarUploadId } = updateData;

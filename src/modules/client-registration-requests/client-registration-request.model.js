@@ -231,6 +231,13 @@ const clientRegistrationRequestSchema = new mongoose.Schema(
             type: String,
             maxlength: [500, 'Medical conditions cannot exceed 500 characters'],
         },
+        medicalConditionOptionIds: objectIdArray,
+        medicalConditionOther: {
+            type: String,
+            trim: true,
+            maxlength: [500, 'Medical condition details cannot exceed 500 characters'],
+            default: null,
+        },
         injuries: {
             type: String,
             maxlength: [500, 'Injuries cannot exceed 500 characters'],

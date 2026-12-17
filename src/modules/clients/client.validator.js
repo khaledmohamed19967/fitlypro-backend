@@ -158,6 +158,16 @@ export const validateCreateClient = Joi.object({
             'string.max': 'Medical conditions cannot exceed 500 characters',
         }),
 
+    medicalConditionOptionIds: healthOptionIdList,
+    medicalConditionOther: Joi.string()
+        .max(500)
+        .trim()
+        .allow('', null)
+        .optional()
+        .messages({
+            'string.max': 'Medical condition details cannot exceed 500 characters',
+        }),
+
     injuries: Joi.string()
         .max(500)
         .trim()
@@ -292,6 +302,16 @@ const healthUserFieldsSchema = {
         .trim()
         .allow('', null)
         .optional(),
+
+    medicalConditionOptionIds: healthOptionIdList,
+    medicalConditionOther: Joi.string()
+        .max(500)
+        .trim()
+        .allow('', null)
+        .optional()
+        .messages({
+            'string.max': 'Medical condition details cannot exceed 500 characters',
+        }),
 
     injuries: Joi.string()
         .max(500)

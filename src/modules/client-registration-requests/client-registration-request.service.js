@@ -275,10 +275,19 @@ const buildApprovedClientData = (request) => {
         data.injuryAreaOptionIds = request.injuryAreaOptionIds;
     }
 
+    if (request.medicalConditionOptionIds?.length) {
+        data.medicalConditionOptionIds = request.medicalConditionOptionIds;
+    }
+
     data.injuryDetails =
         request.injuryDetails == null || request.injuryDetails === ''
             ? null
             : request.injuryDetails;
+
+    data.medicalConditionOther =
+        request.medicalConditionOther == null || request.medicalConditionOther === ''
+            ? null
+            : request.medicalConditionOther;
 
     return data;
 };
@@ -977,11 +986,13 @@ const mapAwaitingFormListItem = (doc) => ({
 
 const mapDetailItem = async (doc, invitation) => {
     const injuryAreaOptionIds = optionIdList(doc.injuryAreaOptionIds);
+    const medicalConditionOptionIds = optionIdList(doc.medicalConditionOptionIds);
     const allergyOptionIds = optionIdList(doc.allergyOptionIds);
     const dietaryRestrictionOptionIds = optionIdList(doc.dietaryRestrictionOptionIds);
 
     const optionMap = await loadHealthOptionsMap([
         ...injuryAreaOptionIds,
+        ...medicalConditionOptionIds,
         ...allergyOptionIds,
         ...dietaryRestrictionOptionIds,
     ]);
@@ -1011,6 +1022,12 @@ const mapDetailItem = async (doc, invitation) => {
             endDate: toIsoDate(doc.endDate),
             additionalNotes: doc.additionalNotes ?? null,
             medicalConditions: doc.medicalConditions ?? null,
+            medicalConditionOptionIds,
+            medicalConditionOptions: mapOrderedHealthOptions(
+                medicalConditionOptionIds,
+                optionMap
+            ),
+            medicalConditionOther: doc.medicalConditionOther ?? null,
             injuries: doc.injuries ?? null,
             injuryDetails: doc.injuryDetails ?? null,
             injuryAreaOptionIds,
