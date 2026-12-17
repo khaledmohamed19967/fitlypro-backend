@@ -18,6 +18,7 @@ import coachDashboardRoutes from '../modules/coach-dashboard/coach-dashboard.rou
 import contactRoutes from '../modules/contact/contact.routes.js';
 import superAdminRoutes from '../modules/super-admin/super-admin.routes.js';
 import notificationRoutes from '../modules/notifications/notification.routes.js';
+import clientFolderRoutes from '../modules/client-files/client-folder.routes.js';
 
 const router = express.Router();
 
@@ -38,6 +39,7 @@ router.get('/health', (req, res) => {
 router.use('/users', userRoutes);
 router.use('/auth', authRoutes);
 router.use('/clients', clientRoutes);
+router.use('/client-files', clientFolderRoutes);
 router.use('/coach-dashboard', coachDashboardRoutes);
 router.use('/super-admin', superAdminRoutes);
 router.use('/health-reference-options', healthReferenceRoutes);

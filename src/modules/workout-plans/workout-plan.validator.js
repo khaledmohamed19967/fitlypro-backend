@@ -3,6 +3,9 @@ import {
     WORKOUT_GOALS,
     WORKOUT_LEVELS,
     WORKOUT_PLAN_STATUSES,
+    WORKOUT_DAY_KINDS,
+    WORKOUT_PLAN_WIZARD_STEP_MIN,
+    WORKOUT_PLAN_WIZARD_STEP_MAX,
     WEIGHT_UNITS,
     WORKOUT_PLAN_SORT_OPTIONS,
     OWNERSHIP_FILTERS,
@@ -20,6 +23,7 @@ import {
     validateUniqueSetNumbers,
     validateUniqueActivityOrders,
 } from './workout-plan.helpers.js';
+import { validate } from '../../middlewares/validate.js';
 
 /**
  * Workout Plan validation schemas (Joi)
@@ -268,6 +272,12 @@ const workoutDaySchema = Joi.object({
         'number.min': 'Day number must be between 1 and 7',
         'number.max': 'Day number must be between 1 and 7',
     }),
+    kind: Joi.string()
+        .valid(...WORKOUT_DAY_KINDS)
+        .optional()
+        .messages({
+            'any.only': 'Day kind must be training or rest',
+        }),
     name: Joi.string().trim().min(1).max(120).required().messages({
         'any.required': 'Day name is required',
         'string.min': 'Day name is required',
@@ -300,8 +310,8 @@ const workoutPlanContentFields = {
         'string.max': 'Name cannot exceed 120 characters',
     }),
     description: Joi.string().trim().max(2000).optional().allow('', null),
-    duration: Joi.number().integer().min(1).messages({
-        'number.min': 'Duration must be at least 1 week',
+    duration: Joi.number().integer().min(0).messages({
+        'number.min': 'Duration cannot be negative',
     }),
     daysPerWeek: Joi.number().integer().min(1).max(7).messages({
         'number.min': 'Days per week must be between 1 and 7',
@@ -353,6 +363,7 @@ export const validateCreateWorkoutPlan = Joi.object({
     status: workoutPlanContentFields.status.optional(),
     notes: workoutPlanContentFields.notes,
     icon: workoutPlanContentFields.icon,
+    draftMeta: Joi.forbidden(),
     _id: Joi.forbidden(),
     ...forbiddenServerFields,
 });
@@ -372,9 +383,400 @@ export const validateUpdateWorkoutPlan = Joi.object({
     status: workoutPlanContentFields.status.optional(),
     notes: workoutPlanContentFields.notes,
     icon: workoutPlanContentFields.icon,
+    draftMeta: Joi.forbidden(),
     _id: Joi.forbidden(),
     ...forbiddenServerFields,
 }).min(1);
+
+// =========================================================================
+// Dedicated Relaxed Draft Schemas (explicit Save for later / Resume)
+// =========================================================================
+
+const draftSnapshotSchema = Joi.object({
+    name: Joi.string().trim().max(120).allow('', null).optional(),
+    thumbnailUrl: Joi.string().uri().allow(null, '').optional(),
+});
+
+const draftExerciseSetSchema = Joi.object({
+    _id: objectIdSchema.optional(),
+    setNumber: Joi.number().integer().min(1).optional(),
+    reps: Joi.number().integer().min(0).allow(null).optional(),
+    weight: Joi.number().min(0).allow(null).optional(),
+    weightUnit: Joi.string()
+        .valid(...WEIGHT_UNITS)
+        .default('kg')
+        .messages({
+            'any.only': 'Weight unit must be kg or lbs',
+        }),
+    isWarmup: Joi.boolean().optional().default(false),
+    isDropset: Joi.boolean().optional().default(false),
+});
+
+const draftExerciseSetArraySchema = Joi.array()
+    .items(draftExerciseSetSchema)
+    .max(20)
+    .custom((sets, helpers) => {
+        const result = validateUniqueSetNumbers(sets);
+        if (!result.valid) {
+            return helpers.error('sets.uniqueSetNumbers');
+        }
+        return sets;
+    })
+    .messages({
+        'sets.uniqueSetNumbers': 'Set numbers must be unique within each exercise',
+    });
+
+const draftPlanExerciseSchema = Joi.object({
+    _id: objectIdSchema.optional(),
+    exerciseId: objectIdSchema.allow(null).optional(),
+    order: Joi.number().integer().min(1).optional(),
+    sets: draftExerciseSetArraySchema.optional(),
+    restBetweenSets: Joi.number().min(0).allow(null).optional().messages({
+        'number.min': 'Rest between sets cannot be negative',
+    }),
+    notes: Joi.string().trim().max(500).allow('', null).optional(),
+    tempo: Joi.string().trim().max(20).allow('', null).optional(),
+    supersetWith: objectIdSchema.allow(null).optional(),
+    exerciseSnapshot: draftSnapshotSchema.allow(null).optional(),
+});
+
+const draftPlanExerciseArraySchema = Joi.array()
+    .items(draftPlanExerciseSchema)
+    .max(50)
+    .custom((exercises, helpers) => {
+        const result = validateUniqueExerciseOrders(exercises);
+        if (!result.valid) {
+            return helpers.error('exercises.uniqueOrders');
+        }
+        return exercises;
+    })
+    .messages({
+        'exercises.uniqueOrders': 'Exercise order values must be unique within each day',
+    });
+
+const draftWarmupActivitySchema = Joi.object({
+    _id: objectIdSchema.optional(),
+    activityType: Joi.string()
+        .valid(...WARMUP_ACTIVITY_TYPES)
+        .allow('', null)
+        .optional()
+        .messages({
+            'any.only': 'Invalid warm-up activity type',
+        }),
+    order: Joi.number().integer().min(1).optional(),
+    durationMinutes: Joi.number()
+        .integer()
+        .min(ACTIVITY_DURATION_MINUTES_MIN)
+        .max(ACTIVITY_DURATION_MINUTES_MAX)
+        .allow(null)
+        .optional()
+        .messages({
+            'number.min': `Warm-up duration must be at least ${ACTIVITY_DURATION_MINUTES_MIN} minute`,
+            'number.max': `Warm-up duration cannot exceed ${ACTIVITY_DURATION_MINUTES_MAX} minutes`,
+        }),
+    intensity: Joi.string()
+        .valid(...ACTIVITY_INTENSITIES)
+        .allow('', null)
+        .optional()
+        .messages({
+            'any.only': 'Intensity must be low, moderate, or high',
+        }),
+    notes: Joi.string().trim().max(500).allow('', null).optional(),
+    exerciseId: objectIdSchema.allow(null).optional(),
+    activitySnapshot: draftSnapshotSchema.allow(null).optional(),
+});
+
+const draftWarmupActivityArraySchema = Joi.array()
+    .items(draftWarmupActivitySchema)
+    .max(MAX_DAY_ACTIVITIES)
+    .custom((activities, helpers) => {
+        const result = validateUniqueActivityOrders(activities, 'Warm-up');
+        if (!result.valid) {
+            return helpers.error('warmupActivities.uniqueOrders');
+        }
+        return activities;
+    })
+    .messages({
+        'warmupActivities.uniqueOrders':
+            'Warm-up activity order values must be unique within each day',
+    });
+
+const draftCardioActivitySchema = Joi.object({
+    _id: objectIdSchema.optional(),
+    activityType: Joi.string()
+        .valid(...CARDIO_ACTIVITY_TYPES)
+        .allow('', null)
+        .optional()
+        .messages({
+            'any.only': 'Invalid cardio activity type',
+        }),
+    protocol: Joi.string()
+        .valid(...CARDIO_PROTOCOLS)
+        .allow('', null)
+        .optional()
+        .messages({
+            'any.only': 'Cardio protocol must be continuous or interval',
+        }),
+    order: Joi.number().integer().min(1).optional(),
+    durationMinutes: Joi.number()
+        .integer()
+        .min(ACTIVITY_DURATION_MINUTES_MIN)
+        .max(ACTIVITY_DURATION_MINUTES_MAX)
+        .allow(null)
+        .optional()
+        .messages({
+            'number.min': `Cardio duration must be at least ${ACTIVITY_DURATION_MINUTES_MIN} minute`,
+            'number.max': `Cardio duration cannot exceed ${ACTIVITY_DURATION_MINUTES_MAX} minutes`,
+        }),
+    intensity: Joi.string()
+        .valid(...ACTIVITY_INTENSITIES)
+        .allow('', null)
+        .optional()
+        .messages({
+            'any.only': 'Intensity must be low, moderate, or high',
+        }),
+    distanceKm: Joi.number().min(0).max(1000).allow(null).optional(),
+    targetHeartRate: Joi.number().integer().min(0).max(250).allow(null).optional(),
+    workSeconds: Joi.number().integer().min(1).max(3600).allow(null).optional(),
+    recoverySeconds: Joi.number().integer().min(1).max(3600).allow(null).optional(),
+    rounds: Joi.number().integer().min(1).max(100).allow(null).optional(),
+    notes: Joi.string().trim().max(500).allow('', null).optional(),
+    exerciseId: objectIdSchema.allow(null).optional(),
+    activitySnapshot: draftSnapshotSchema.allow(null).optional(),
+});
+
+const draftCardioActivityArraySchema = Joi.array()
+    .items(draftCardioActivitySchema)
+    .max(MAX_DAY_ACTIVITIES)
+    .custom((activities, helpers) => {
+        const result = validateUniqueActivityOrders(activities, 'Cardio');
+        if (!result.valid) {
+            return helpers.error('cardioActivities.uniqueOrders');
+        }
+        return activities;
+    })
+    .messages({
+        'cardioActivities.uniqueOrders':
+            'Cardio activity order values must be unique within each day',
+    });
+
+const draftWorkoutDaySchema = Joi.object({
+    _id: objectIdSchema.optional(),
+    dayNumber: Joi.number().integer().min(1).max(7).optional().messages({
+        'number.min': 'Day number must be between 1 and 7',
+        'number.max': 'Day number must be between 1 and 7',
+    }),
+    kind: Joi.string()
+        .valid(...WORKOUT_DAY_KINDS)
+        .optional()
+        .messages({
+            'any.only': 'Day kind must be training or rest',
+        }),
+    name: Joi.string().trim().max(120).allow('', null).optional(),
+    description: Joi.string().trim().max(2000).allow('', null).optional(),
+    warmupActivities: draftWarmupActivityArraySchema.optional(),
+    exercises: draftPlanExerciseArraySchema.optional(),
+    cardioActivities: draftCardioActivityArraySchema.optional(),
+});
+
+const draftWorkoutDaysSchema = Joi.array()
+    .items(draftWorkoutDaySchema)
+    .max(7)
+    .custom((days, helpers) => {
+        const result = validateUniqueDayNumbers(days);
+        if (!result.valid) {
+            return helpers.error('workoutDays.uniqueDayNumbers');
+        }
+        return days;
+    })
+    .messages({
+        'workoutDays.uniqueDayNumbers': 'Day numbers must be unique within a plan',
+    });
+
+const draftMetaCreateSchema = Joi.object({
+    currentStep: Joi.number()
+        .integer()
+        .min(WORKOUT_PLAN_WIZARD_STEP_MIN)
+        .max(WORKOUT_PLAN_WIZARD_STEP_MAX)
+        .optional()
+        .messages({
+            'number.min': `Draft step must be between ${WORKOUT_PLAN_WIZARD_STEP_MIN} and ${WORKOUT_PLAN_WIZARD_STEP_MAX}`,
+            'number.max': `Draft step must be between ${WORKOUT_PLAN_WIZARD_STEP_MIN} and ${WORKOUT_PLAN_WIZARD_STEP_MAX}`,
+        }),
+    clientId: objectIdSchema.allow('', null).optional(),
+    revision: Joi.number().integer().min(0).optional().messages({
+        'number.min': 'Draft revision cannot be negative',
+    }),
+});
+
+const draftMetaRequiredRevisionSchema = Joi.object({
+    currentStep: Joi.number()
+        .integer()
+        .min(WORKOUT_PLAN_WIZARD_STEP_MIN)
+        .max(WORKOUT_PLAN_WIZARD_STEP_MAX)
+        .optional()
+        .messages({
+            'number.min': `Draft step must be between ${WORKOUT_PLAN_WIZARD_STEP_MIN} and ${WORKOUT_PLAN_WIZARD_STEP_MAX}`,
+            'number.max': `Draft step must be between ${WORKOUT_PLAN_WIZARD_STEP_MIN} and ${WORKOUT_PLAN_WIZARD_STEP_MAX}`,
+        }),
+    clientId: objectIdSchema.allow('', null).optional(),
+    revision: Joi.number().integer().min(0).required().messages({
+        'any.required': 'Draft revision is required',
+        'number.base': 'Draft revision must be an integer',
+        'number.min': 'Draft revision cannot be negative',
+    }),
+});
+
+const draftPlanFields = {
+    name: Joi.string().trim().max(120).allow('', null).optional().messages({
+        'string.max': 'Name cannot exceed 120 characters',
+    }),
+    description: Joi.string().trim().max(2000).allow('', null).optional(),
+    duration: Joi.number().integer().min(0).allow(null).optional().messages({
+        'number.min': 'Duration cannot be negative',
+    }),
+    daysPerWeek: Joi.number().integer().min(0).max(7).allow(null).optional().messages({
+        'number.min': 'Days per week cannot be negative',
+        'number.max': 'Days per week must be between 0 and 7',
+    }),
+    goal: Joi.string()
+        .valid(...WORKOUT_GOALS)
+        .allow('', null)
+        .optional()
+        .messages({
+            'any.only': 'Goal must be a valid workout goal',
+        }),
+    level: Joi.string()
+        .valid(...WORKOUT_LEVELS)
+        .allow('', null)
+        .optional()
+        .messages({
+            'any.only': 'Level must be a valid workout level',
+        }),
+    workoutDays: draftWorkoutDaysSchema.optional(),
+    isTemplate: Joi.boolean().optional(),
+    notes: Joi.string().trim().max(500).allow('', null).optional(),
+    icon: Joi.string().trim().max(64).allow('', null).optional(),
+    draftMeta: draftMetaCreateSchema.optional(),
+};
+
+/**
+ * Create explicit Workout Plan Draft — relaxed schema allowing incomplete snapshots.
+ */
+export const validateCreateDraftWorkoutPlan = Joi.object({
+    ...draftPlanFields,
+    name: draftPlanFields.name.default(''),
+    workoutDays: draftPlanFields.workoutDays.default([]),
+    isTemplate: Joi.boolean().default(false),
+    status: Joi.string().valid('draft').required(),
+    _id: Joi.forbidden(),
+    ...forbiddenServerFields,
+});
+
+/**
+ * Update existing Draft — relaxed partial/full snapshot with mandatory draftMeta.revision.
+ * Schedule fields (startDate/endDate) are permitted only when finalizing via status='active'.
+ */
+export const validateUpdateDraftWorkoutPlan = Joi.object({
+    ...draftPlanFields,
+    draftMeta: draftMetaRequiredRevisionSchema.required().messages({
+        'any.required': 'draftMeta.revision is required to update a draft',
+    }),
+    status: Joi.string()
+        .valid(...WORKOUT_PLAN_STATUSES)
+        .optional()
+        .messages({
+            'any.only': 'Status must be draft, active, or archived',
+        }),
+    _id: Joi.forbidden(),
+    ...forbiddenServerFields,
+    startDate: Joi.when('status', {
+        is: 'active',
+        then: Joi.date().optional(),
+        otherwise: Joi.forbidden(),
+    }),
+    endDate: Joi.when('status', {
+        is: 'active',
+        then: Joi.when('startDate', {
+            is: Joi.exist(),
+            then: Joi.date().greater(Joi.ref('startDate')).optional().allow(null).messages({
+                'date.greater': 'End date must be after start date',
+            }),
+            otherwise: Joi.date().optional().allow(null),
+        }),
+        otherwise: Joi.forbidden(),
+    }),
+});
+
+/**
+ * Finalize Draft -> Active Plan (requires draftMeta.revision).
+ * Client-scoped drafts may optionally specify assignment startDate / endDate.
+ */
+export const validateFinalizeWorkoutPlan = Joi.object({
+    draftMeta: Joi.object({
+        revision: Joi.number().integer().min(0).required().messages({
+            'any.required': 'Draft revision is required',
+            'number.base': 'Draft revision must be an integer',
+            'number.min': 'Draft revision cannot be negative',
+        }),
+    })
+        .required()
+        .messages({
+            'any.required': 'draftMeta.revision is required to finalize a draft',
+        }),
+    _id: Joi.forbidden(),
+    status: Joi.forbidden(),
+    ...forbiddenServerFields,
+    startDate: Joi.date().optional(),
+    endDate: Joi.when('startDate', {
+        is: Joi.exist(),
+        then: Joi.date().greater(Joi.ref('startDate')).optional().allow(null).messages({
+            'date.greater': 'End date must be after start date',
+        }),
+        otherwise: Joi.date().optional().allow(null),
+    }),
+});
+
+/**
+ * Discard Draft (DELETE /:id when status === 'draft') — requires draftMeta.revision.
+ */
+export const validateDeleteDraftWorkoutPlan = Joi.object({
+    draftMeta: Joi.object({
+        revision: Joi.number().integer().min(0).required().messages({
+            'any.required': 'Draft revision is required',
+            'number.base': 'Draft revision must be an integer',
+            'number.min': 'Draft revision cannot be negative',
+        }),
+    })
+        .required()
+        .messages({
+            'any.required': 'draftMeta.revision is required to discard a draft',
+        }),
+    _id: Joi.forbidden(),
+    status: Joi.forbidden(),
+    ...forbiddenServerFields,
+});
+
+/**
+ * Archive non-draft plan (DELETE /:id when status !== 'draft') — forbids draftMeta.
+ */
+export const validateDeleteActiveWorkoutPlan = Joi.object({
+    _id: Joi.forbidden(),
+    draftMeta: Joi.forbidden(),
+    status: Joi.forbidden(),
+    ...forbiddenServerFields,
+}).default({});
+
+/**
+ * Route middleware dispatching strict create vs relaxed draft create by explicit `status`.
+ */
+export const validateCreateWorkoutPlanBody = (req, res, next) => {
+    const schema =
+        req.body?.status === 'draft'
+            ? validateCreateDraftWorkoutPlan
+            : validateCreateWorkoutPlan;
+    return validate(schema)(req, res, next);
+};
 
 /**
  * List/search query schema (Phase 2 will wire this; no middleware in Phase 1).
@@ -384,6 +786,7 @@ export const validateWorkoutPlanQuery = Joi.object({
     status: Joi.string()
         .valid(...WORKOUT_PLAN_STATUSES)
         .optional(),
+    clientId: objectIdSchema.optional(),
     ownership: Joi.string()
         .valid(...OWNERSHIP_FILTERS)
         .default('trainer'),
@@ -398,7 +801,7 @@ export const validateWorkoutPlanQuery = Joi.object({
     limit: Joi.number().integer().min(1).max(100).default(24),
     sort: Joi.string()
         .valid(...WORKOUT_PLAN_SORT_OPTIONS)
-        .default('newest'),
+        .optional(),
 });
 
 /**
@@ -406,6 +809,7 @@ export const validateWorkoutPlanQuery = Joi.object({
  */
 export const validateWorkoutPlanSummaryQuery = Joi.object({
     search: Joi.string().trim().max(100).optional().allow(''),
+    clientId: objectIdSchema.optional(),
     ownership: Joi.string()
         .valid(...OWNERSHIP_FILTERS)
         .default('trainer'),
@@ -418,7 +822,7 @@ export const validateWorkoutPlanSummaryQuery = Joi.object({
         .optional(),
     sort: Joi.string()
         .valid(...WORKOUT_PLAN_SORT_OPTIONS)
-        .default('newest'),
+        .optional(),
 });
 
 /**

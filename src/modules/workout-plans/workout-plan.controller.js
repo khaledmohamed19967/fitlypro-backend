@@ -96,39 +96,78 @@ export const createWorkoutPlan = asyncHandler(async (req, res) => {
     const workoutPlan = await workoutPlanService.createWorkoutPlan(req.body, trainerId);
 
     res.status(201).json(
-        new ApiResponse(201, { workoutPlan }, 'Workout plan created successfully')
+        new ApiResponse(
+            201,
+            { workoutPlan },
+            workoutPlan.status === 'draft'
+                ? 'Workout plan draft saved successfully'
+                : 'Workout plan created successfully'
+        )
     );
 });
 
 /**
- * @desc    Update workout plan
+ * @desc    Update workout plan (draft or active)
  * @route   PATCH /api/v1/workout-plans/:id
  * @access  Private (Trainer / Admin)
  */
 export const updateWorkoutPlan = asyncHandler(async (req, res) => {
     const trainerId = req.user.id;
-    const workoutPlan = await workoutPlanService.updateWorkoutPlan(
+    const result = await workoutPlanService.updateWorkoutPlan(
+        req.params.id,
+        req.body,
+        trainerId
+    );
+
+    const payload =
+        result && typeof result === 'object' && 'workoutPlan' in result
+            ? result
+            : { workoutPlan: result };
+
+    res.status(200).json(
+        new ApiResponse(200, payload, 'Workout plan updated successfully')
+    );
+});
+
+/**
+ * @desc    Finalize a Draft WorkoutPlan into an active plan (and assign if client-scoped)
+ * @route   POST /api/v1/workout-plans/:id/finalize
+ * @access  Private (Trainer / Admin)
+ */
+export const finalizeWorkoutPlan = asyncHandler(async (req, res) => {
+    const trainerId = req.user.id;
+    const { workoutPlan, assignment } = await workoutPlanService.finalizeWorkoutPlan(
         req.params.id,
         req.body,
         trainerId
     );
 
     res.status(200).json(
-        new ApiResponse(200, { workoutPlan }, 'Workout plan updated successfully')
+        new ApiResponse(200, { workoutPlan, assignment }, 'Workout plan finalized successfully')
     );
 });
 
 /**
- * @desc    Archive workout plan
+ * @desc    Discard a Draft permanently or archive an active/archived workout plan
  * @route   DELETE /api/v1/workout-plans/:id
  * @access  Private (Trainer / Admin)
  */
 export const archiveWorkoutPlan = asyncHandler(async (req, res) => {
     const trainerId = req.user.id;
-    const workoutPlan = await workoutPlanService.archiveWorkoutPlan(req.params.id, trainerId);
+    const { workoutPlan, deleted } = await workoutPlanService.deleteOrArchiveWorkoutPlan(
+        req.params.id,
+        trainerId,
+        req.body
+    );
 
     res.status(200).json(
-        new ApiResponse(200, { workoutPlan }, 'Workout plan archived successfully')
+        new ApiResponse(
+            200,
+            deleted ? { workoutPlan, deleted: true } : { workoutPlan },
+            deleted
+                ? 'Workout plan draft discarded successfully'
+                : 'Workout plan archived successfully'
+        )
     );
 });
 

@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { CLIENT_REGISTRATION_REQUEST_STATUSES } from './client-registration-request.constants.js';
+import { ALL_BODY_PHOTO_TYPES } from '../prospect-body-photos/prospect-body-photo.constants.js';
 
 /**
  * Prospect-submitted registration payload awaiting coach approval.
@@ -15,6 +16,49 @@ const objectIdArray = {
     ],
     default: [],
 };
+
+const bodyPhotoSlotSchema = new mongoose.Schema(
+    {
+        uploadId: {
+            type: String,
+            required: true,
+        },
+        photoType: {
+            type: String,
+            enum: ALL_BODY_PHOTO_TYPES,
+            required: true,
+        },
+        objectKey: {
+            type: String,
+            required: true,
+            select: false,
+        },
+        contentType: {
+            type: String,
+            enum: ['image/jpeg', 'image/png'],
+            required: true,
+        },
+        size: {
+            type: Number,
+            required: true,
+        },
+        originalName: {
+            type: String,
+            required: true,
+        },
+        promotedFileId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'ClientFile',
+            default: null,
+        },
+        promotionStatus: {
+            type: String,
+            enum: ['pending', 'in_progress', 'promoted', 'failed'],
+            default: 'pending',
+        },
+    },
+    { _id: false }
+);
 
 const clientRegistrationRequestSchema = new mongoose.Schema(
     {
@@ -101,6 +145,20 @@ const clientRegistrationRequestSchema = new mongoose.Schema(
             type: String,
             enum: ['male', 'female', 'other'],
         },
+        avatarKey: {
+            type: String,
+            default: null,
+            select: false,
+            validate: {
+                validator(value) {
+                    if (value == null || value === '') return true;
+                    return /^profile-avatars\/prospect\/[a-f0-9]{24}\/[0-9a-f-]{36}\.(jpg|png)$/i.test(
+                        value
+                    );
+                },
+                message: 'Invalid prospect avatar storage reference',
+            },
+        },
 
         // --- Fitness ---
         primaryFitnessGoal: {
@@ -173,6 +231,13 @@ const clientRegistrationRequestSchema = new mongoose.Schema(
             type: String,
             maxlength: [500, 'Medical conditions cannot exceed 500 characters'],
         },
+        medicalConditionOptionIds: objectIdArray,
+        medicalConditionOther: {
+            type: String,
+            trim: true,
+            maxlength: [500, 'Medical condition details cannot exceed 500 characters'],
+            default: null,
+        },
         injuries: {
             type: String,
             maxlength: [500, 'Injuries cannot exceed 500 characters'],
@@ -236,10 +301,41 @@ const clientRegistrationRequestSchema = new mongoose.Schema(
             maxlength: [500, 'Rejection reason cannot exceed 500 characters'],
             default: null,
         },
+        photosFolderId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'ClientFolder',
+            default: null,
+        },
+        bodyPhotoPromotionClaimedAt: {
+            type: Date,
+            default: null,
+        },
+        bodyPhotos: {
+            front: { type: bodyPhotoSlotSchema, default: null },
+            back: { type: bodyPhotoSlotSchema, default: null },
+            leftSide: { type: bodyPhotoSlotSchema, default: null },
+            rightSide: { type: bodyPhotoSlotSchema, default: null },
+            side: { type: bodyPhotoSlotSchema, default: null },
+        },
     },
     {
         timestamps: true,
-        toJSON: { virtuals: true },
+        toJSON: {
+            virtuals: true,
+            transform(_doc, ret) {
+                if (ret && typeof ret === 'object') {
+                    delete ret.avatarKey;
+                    if (ret.bodyPhotos && typeof ret.bodyPhotos === 'object') {
+                        for (const slot of ALL_BODY_PHOTO_TYPES) {
+                            if (ret.bodyPhotos[slot] && typeof ret.bodyPhotos[slot] === 'object') {
+                                delete ret.bodyPhotos[slot].objectKey;
+                            }
+                        }
+                    }
+                }
+                return ret;
+            },
+        },
         toObject: { virtuals: true },
     }
 );

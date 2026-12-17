@@ -12,7 +12,7 @@ import {
     calculateFoodItemMacros,
     validatePlanFoodItemUnit,
 } from './nutrition-plan.calculations.js';
-import { DEFAULT_NUTRITION_PLAN_ICON, MAX_NUTRITION_DAYS, MAX_WEEKLY_NUTRITION_DAYS, SCHEDULE_MODES, DEFAULT_SCHEDULE_MODE } from './nutrition-plan.constants.js';
+import { DEFAULT_NUTRITION_PLAN_ICON, MAX_NUTRITION_DAYS, MAX_WEEKLY_NUTRITION_DAYS, SCHEDULE_MODES, DEFAULT_SCHEDULE_MODE, NUTRITION_DRAFT_ACTIVITY_LEVELS } from './nutrition-plan.constants.js';
 
 /**
  * @param {import('mongoose').Types.ObjectId|string} trainerId
@@ -963,7 +963,7 @@ export const validateFoodVisibilityForPlan = async (nutritionDays = [], trainerI
  *
  * @param {object[]} nutritionDays
  * @param {string|import('mongoose').Types.ObjectId} trainerId
- * @param {{ previousPlan?: object|null }} [options]
+ * @param {{ previousPlan?: object|null, isDraft?: boolean }} [options]
  * @returns {Promise<object[]>}
  */
 export const processNutritionDaysFoodItems = async (
@@ -1014,6 +1014,18 @@ export const processNutritionDaysFoodItems = async (
             foodItems: (meal.foodItems ?? []).map((item, itemIndex) => {
                 const fieldBase = `nutritionDays[${dayIndex}].meals[${mealIndex}].foodItems[${itemIndex}]`;
 
+                if (!item?.foodId && options.isDraft) {
+                    return {
+                        _id: resolveObjectId(item?._id),
+                        ...(item?.foodId !== undefined ? { foodId: item.foodId } : {}),
+                        ...(item?.order !== undefined ? { order: item.order } : {}),
+                        ...(item?.quantity !== undefined ? { quantity: item.quantity } : {}),
+                        ...(item?.unit !== undefined ? { unit: item.unit } : {}),
+                        selectedServingId: item?.selectedServingId ?? null,
+                        notes: item?.notes ?? null,
+                    };
+                }
+
                 if (!item?.foodId || !isValidObjectId(item.foodId)) {
                     errors.push({
                         field: `${fieldBase}.foodId`,
@@ -1045,11 +1057,9 @@ export const processNutritionDaysFoodItems = async (
                     selectedServingId,
                     previousSnapshot: previousItem?.foodSnapshot ?? null,
                 });
-                const unitCheck = validatePlanFoodItemUnit(
-                    item.quantity,
-                    item.unit,
-                    snapshot
-                );
+                const unitCheck = options.isDraft && (item.quantity == null || item.unit == null)
+                    ? { valid: true }
+                    : validatePlanFoodItemUnit(item.quantity, item.unit, snapshot);
 
                 if (!unitCheck.valid) {
                     errors.push({
@@ -1152,6 +1162,31 @@ const mapNutritionDayToPublic = (day) => {
  * @param {import('mongoose').Document|object} plan
  * @returns {object|null}
  */
+const NUTRITION_DRAFT_ACTIVITY_LEVEL_SET = new Set(NUTRITION_DRAFT_ACTIVITY_LEVELS);
+
+/**
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+export const readNutritionDraftActivityLevel = (value) => (
+    NUTRITION_DRAFT_ACTIVITY_LEVEL_SET.has(value) ? value : null
+);
+
+/**
+ * @param {object|null|undefined} draftMeta
+ * @returns {object}
+ */
+const mapDraftMetaToPublic = (draftMeta) => {
+    const result = {
+        clientId: toIdString(draftMeta?.clientId),
+        currentStep: draftMeta?.currentStep ?? 0,
+        revision: draftMeta?.revision ?? 0,
+    };
+    const activityLevel = readNutritionDraftActivityLevel(draftMeta?.activityLevel);
+    if (activityLevel) result.activityLevel = activityLevel;
+    return result;
+};
+
 export const mapNutritionPlanToPublic = (plan) => {
     if (!plan) {
         return null;
@@ -1162,7 +1197,7 @@ export const mapNutritionPlanToPublic = (plan) => {
     const ownership = resolvePlanOwnership(doc);
     const computed = calculatePlanComputedMacros(nutritionDays);
 
-    return {
+    const result = {
         id: toIdString(doc._id ?? doc.id),
         trainerId: ownership.trainerId,
         ownership: {
@@ -1196,6 +1231,10 @@ export const mapNutritionPlanToPublic = (plan) => {
         createdAt: doc.createdAt,
         updatedAt: doc.updatedAt,
     };
+    if (doc.status === 'draft') {
+        result.draftMeta = mapDraftMetaToPublic(doc.draftMeta);
+    }
+    return result;
 };
 
 /**
@@ -1313,7 +1352,7 @@ export const mapNutritionPlanListItem = (plan) => {
     const totalMeals = doc.totalMeals ?? countTotalMeals(nutritionDays);
     const avgDailyCalories = roundCalories(doc.avgDailyCalories ?? computed.avgDailyCalories);
 
-    return {
+    const result = {
         id: toIdString(doc._id ?? doc.id),
         name: doc.name,
         icon: resolvePlanIcon(doc),
@@ -1338,6 +1377,10 @@ export const mapNutritionPlanListItem = (plan) => {
         createdAt: doc.createdAt,
         updatedAt: doc.updatedAt,
     };
+    if (doc.status === 'draft') {
+        result.draftMeta = mapDraftMetaToPublic(doc.draftMeta);
+    }
+    return result;
 };
 
 /**

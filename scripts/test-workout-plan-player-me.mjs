@@ -505,7 +505,7 @@ async function main() {
         fail('17. Existing trainer workout endpoints remain unchanged', JSON.stringify(trainerGet.json));
     }
 
-    // Multiple actives: newest by startDate wins
+    // Historical cancelled + single active; second active blocked by 1-plan rule
     const multiClient = await User.create({
         firstName: 'Player',
         lastName: 'Multi',
@@ -526,8 +526,8 @@ async function main() {
         planId,
         clientId: multiClient._id,
         startDate: olderStart,
-        status: 'active',
-        notes: 'older-active',
+        status: 'cancelled',
+        notes: 'older-cancelled',
     });
     await PlanAssignment.create({
         trainerId: trainer._id,
@@ -538,15 +538,23 @@ async function main() {
         notes: 'newer-active',
     });
 
+    const blockedSecond = await request('POST', `/workout-plans/${planId}/assignments`, {
+        token: tokenTrainer,
+        body: {
+            clientIds: [multiClient._id.toString()],
+            startDate: new Date('2026-07-01T00:00:00.000Z').toISOString(),
+        },
+    });
     const meMulti = await request('GET', '/me/workout-plan', { token: tokenMulti });
     if (
+        blockedSecond.status === 409 &&
         meMulti.status === 200 &&
         meMulti.json?.data?.assignment?.notes === 'newer-active' &&
         meMulti.json?.data?.assignment?.plan?.id === otherPlanId
     ) {
-        pass('18. Multiple actives → newest startDate wins');
+        pass('18. Single active enforced (409 on 2nd) & /me resolves active over cancelled history');
     } else {
-        fail('18. Multiple actives → newest startDate wins', JSON.stringify(meMulti.json));
+        fail('18. Single active enforced', JSON.stringify({ blockedSecond: blockedSecond.json, meMulti: meMulti.json }));
     }
 
     // Client cannot call trainer plan detail with planId alone

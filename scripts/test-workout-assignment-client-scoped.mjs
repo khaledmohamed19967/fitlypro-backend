@@ -339,14 +339,14 @@ async function main() {
     if (unauth.status === 401) pass('17. Unauthenticated → 401');
     else fail('17. Unauthenticated → 401', `status=${unauth.status}`);
 
-    // 18. Multiple actives → newest startDate
+    // 18. Historical cancelled + single active → returns active; 2nd active rejected (409)
     await PlanAssignment.create({
         trainerId: trainerA._id,
         planId,
         clientId: clientMulti._id,
         startDate: new Date('2026-01-01T00:00:00.000Z'),
-        status: 'active',
-        notes: 'older-active',
+        status: 'cancelled',
+        notes: 'older-cancelled',
     });
     await PlanAssignment.create({
         trainerId: trainerA._id,
@@ -357,19 +357,27 @@ async function main() {
         notes: 'newer-active',
     });
 
+    const secondActiveBlocked = await request('POST', `/workout-plans/${planId}/assignments`, {
+        token: tokenA,
+        body: {
+            clientIds: [clientMulti._id.toString()],
+            startDate: new Date('2026-07-01T00:00:00.000Z').toISOString(),
+        },
+    });
     const getMulti = await request(
         'GET',
         `/clients/${clientMulti._id}/workout-plan-assignment`,
         { token: tokenA }
     );
     if (
+        secondActiveBlocked.status === 409 &&
         getMulti.status === 200 &&
         getMulti.json?.data?.assignment?.notes === 'newer-active' &&
         getMulti.json?.data?.assignment?.plan?.id === otherPlanId
     ) {
-        pass('18. Multiple active assignments → newest by startDate');
+        pass('18. Single active enforced (409 on 2nd) & resolves active alongside cancelled history');
     } else {
-        fail('18. Multiple active assignments → newest by startDate', JSON.stringify(getMulti.json));
+        fail('18. Single active enforced & resolves active', JSON.stringify({ secondActiveBlocked: secondActiveBlocked.json, getMulti: getMulti.json }));
     }
 
     // Trainer B cannot see trainer A client assignment via param manipulation

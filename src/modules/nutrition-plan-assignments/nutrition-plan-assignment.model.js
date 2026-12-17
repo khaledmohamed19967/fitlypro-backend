@@ -69,9 +69,10 @@ nutritionPlanAssignmentSchema.index({ clientId: 1, status: 1 });
 nutritionPlanAssignmentSchema.index({ trainerId: 1, clientId: 1 });
 
 nutritionPlanAssignmentSchema.index(
-    { planId: 1, clientId: 1 },
+    { trainerId: 1, clientId: 1 },
     {
         unique: true,
+        name: 'trainerId_1_clientId_1_active_unique',
         partialFilterExpression: { status: 'active' },
     }
 );

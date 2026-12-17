@@ -15,6 +15,14 @@ import {
     mapPlayerNutritionPlan,
 } from './nutrition-plan-assignment.helpers.js';
 import { CANCELLABLE_ASSIGNMENT_STATUSES } from './nutrition-plan-assignment.constants.js';
+import {
+    acquireNutritionClientGuards,
+    buildClientHasCurrentPlanError,
+    buildClientHasDraftError,
+    runInNutritionPlanTransaction,
+    setNutritionClientGuardState,
+    syncNutritionClientGuardFromSources,
+} from './nutrition-plan-guard.helpers.js';
 
 /**
  * Nutrition Plan Assignment Service (Phase 6)
@@ -101,6 +109,7 @@ const throwIfDuplicateActiveAssignment = (err) => {
             {
                 field: 'clientIds',
                 message: 'Client already has an active nutrition plan assignment',
+                code: 'CLIENT_HAS_CURRENT_PLAN',
             },
         ]);
     }
@@ -110,18 +119,20 @@ const throwIfDuplicateActiveAssignment = (err) => {
  * @param {string} clientId
  * @param {string} trainerId
  */
-const verifyTrainerClient = async (clientId, trainerId) => {
+const verifyTrainerClient = async (clientId, trainerId, session = null) => {
     if (!isValidObjectId(clientId)) {
         throw new ApiError(400, 'Invalid client ID', [
             { field: 'clientIds', message: 'Must be a valid ObjectId' },
         ]);
     }
 
-    const client = await User.findOne({
+    let query = User.findOne({
         _id: clientId,
         role: 'client',
         trainer: trainerId,
     });
+    if (session) query = query.session(session);
+    const client = await query;
 
     if (!client) {
         throw new ApiError(400, 'Client is not accessible', [
@@ -167,61 +178,72 @@ const rejectPlanVersionReference = (planVersionId) => {
 const createAssignments = async (planId, body, trainerId) => {
     await loadAssignablePlan(planId, trainerId);
     rejectPlanVersionReference(body.planVersionId);
-
-    const clients = [];
-    for (const clientId of body.clientIds) {
-        clients.push(await verifyTrainerClient(clientId, trainerId));
-    }
-
-    const conflictClientIds = [];
-
-    for (const clientId of body.clientIds) {
-        const existing = await NutritionPlanAssignment.findOne({
-            clientId,
-            trainerId,
-            status: 'active',
-        }).select('_id planId');
-
-        if (existing) {
-            conflictClientIds.push(clientId);
-        }
-    }
-
-    if (conflictClientIds.length > 0) {
-        throw new ApiError(409, 'Client already has an active nutrition plan assignment', [
-            {
-                field: 'clientIds',
-                message: `Client already has an active nutrition plan assignment: ${conflictClientIds.join(', ')}`,
-            },
-        ]);
-    }
-
-    const assignments = [];
-
     try {
-        for (let index = 0; index < body.clientIds.length; index += 1) {
-            const clientId = body.clientIds[index];
-            const client = clients[index];
-
-            const assignment = await NutritionPlanAssignment.create({
-                trainerId,
-                planId,
-                planVersionId: null,
-                clientId,
-                startDate: body.startDate,
-                endDate: body.endDate || null,
-                status: 'active',
-                notes: emptyToNull(body.notes),
-            });
-
-            assignments.push(mapNutritionAssignmentToPublic(assignment, client));
-        }
+        const created = await runInNutritionPlanTransaction(async (session) => {
+            // A conditional write serializes assignment with archival. If archival
+            // wins first, this write no longer matches; if assignment wins, the
+            // archive write follows it and existing assignments remain untouched.
+            const livePlan = await NutritionPlan.findOneAndUpdate(
+                { _id: planId, trainerId, status: 'active' },
+                { $inc: { __v: 1 } },
+                { new: true, session, timestamps: false }
+            );
+            if (!livePlan || !canModifyNutritionPlan(livePlan, trainerId) || livePlan.status !== 'active') {
+                throw new ApiError(409, 'Nutrition plan is no longer assignable');
+            }
+            const clients = [];
+            for (const clientId of body.clientIds) clients.push(await verifyTrainerClient(clientId, trainerId, session));
+            const states = await acquireNutritionClientGuards(
+                body.clientIds.map((clientId) => ({ trainerId, clientId })), session
+            );
+            const assignments = [];
+            for (let index = 0; index < body.clientIds.length; index += 1) {
+                const clientId = body.clientIds[index];
+                const state = states.get(`${trainerId}:${clientId}`);
+                if (state?.assignment) throw buildClientHasCurrentPlanError('clientIds');
+                if (state?.draft) {
+                    const currentTrainerId = String(trainerId);
+                    const draftTrainerId = state.draft.trainerId == null ? null : String(state.draft.trainerId);
+                    const ownershipTrainerId = state.draft.ownership?.trainerId == null
+                        ? null
+                        : String(state.draft.ownership.trainerId);
+                    if (draftTrainerId !== currentTrainerId
+                        || (ownershipTrainerId !== null && ownershipTrainerId !== currentTrainerId)) {
+                        throw buildClientHasDraftError('clientIds');
+                    }
+                    const referenced = await NutritionPlanAssignment.exists({ planId: state.draft._id }).session(session);
+                    if (referenced) {
+                        throw new ApiError(409, 'Draft nutrition plan has existing assignment references', [
+                            { field: 'planId', message: 'Cannot replace a referenced nutrition plan Draft', code: 'DRAFT_HAS_REFERENCES' },
+                        ]);
+                    }
+                    const deleted = await NutritionPlan.deleteOne({
+                        _id: state.draft._id,
+                        trainerId,
+                        ...(ownershipTrainerId !== null ? { 'ownership.trainerId': trainerId } : {}),
+                        status: 'draft',
+                        'draftMeta.clientId': clientId,
+                    }, { session });
+                    if (deleted.deletedCount !== 1) throw buildClientHasDraftError();
+                }
+                const [assignment] = await NutritionPlanAssignment.create([{
+                    trainerId, planId: livePlan._id, planVersionId: null, clientId,
+                    startDate: body.startDate, endDate: body.endDate || null,
+                    status: 'active', notes: emptyToNull(body.notes),
+                }], { session });
+                assignments.push({ assignment, client: clients[index] });
+                await setNutritionClientGuardState({
+                    trainerId, clientId, state: 'active', planId: livePlan._id,
+                    assignmentId: assignment._id, session,
+                });
+            }
+            return assignments;
+        });
+        return created.map(({ assignment, client }) => mapNutritionAssignmentToPublic(assignment, client));
     } catch (err) {
         throwIfDuplicateActiveAssignment(err);
         throw err;
     }
-
-    return assignments;
 };
 
 /**
@@ -357,28 +379,21 @@ const cancelAssignment = async (planId, assignmentId, trainerId) => {
         throw new ApiError(400, 'Invalid assignment ID');
     }
 
-    const assignment = await NutritionPlanAssignment.findOne({
-        _id: assignmentId,
-        planId,
-        trainerId,
+    const assignment = await runInNutritionPlanTransaction(async (session) => {
+        const firstRead = await NutritionPlanAssignment.findOne({ _id: assignmentId, planId, trainerId }).session(session);
+        if (!firstRead) throw new ApiError(404, 'Nutrition plan assignment not found');
+        await acquireNutritionClientGuards([{ trainerId, clientId: firstRead.clientId }], session);
+        const current = await NutritionPlanAssignment.findOne({ _id: assignmentId, planId, trainerId }).session(session);
+        if (!current) throw new ApiError(404, 'Nutrition plan assignment not found');
+        if (!CANCELLABLE_ASSIGNMENT_STATUSES.includes(current.status)) {
+            throw new ApiError(409, `Only active assignments can be cancelled (current status: ${current.status})`);
+        }
+        current.status = 'cancelled';
+        await current.save({ session });
+        await syncNutritionClientGuardFromSources({ trainerId, clientId: current.clientId, session });
+        await current.populate({ path: 'planId', select: 'name', options: { session } });
+        return current;
     });
-
-    if (!assignment) {
-        throw new ApiError(404, 'Nutrition plan assignment not found');
-    }
-
-    if (!CANCELLABLE_ASSIGNMENT_STATUSES.includes(assignment.status)) {
-        throw new ApiError(
-            409,
-            `Only active assignments can be cancelled (current status: ${assignment.status})`
-        );
-    }
-
-    assignment.status = 'cancelled';
-    await assignment.save();
-
-    await assignment.populate({ path: 'planId', select: 'name' });
-
     return mapNutritionAssignmentToPublic(assignment);
 };
 

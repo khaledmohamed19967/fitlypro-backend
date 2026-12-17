@@ -150,7 +150,8 @@ export const throwIfDuplicateActiveSubscription = (err) => {
  */
 export const syncUserPackageSnapshotFromSubscription = async (
     clientId,
-    subscription
+    subscription,
+    { session } = {}
 ) => {
     const plain = toPlainObject(subscription);
     const result = await User.updateOne(
@@ -161,7 +162,8 @@ export const syncUserPackageSnapshotFromSubscription = async (
                 endDate: plain.endDate ?? null,
                 packageDuration: plain.packageDuration,
             },
-        }
+        },
+        session ? { session } : {}
     );
 
     if (result.matchedCount === 0) {

@@ -3,6 +3,9 @@ import {
     WORKOUT_GOALS,
     WORKOUT_LEVELS,
     WORKOUT_PLAN_STATUSES,
+    WORKOUT_DAY_KINDS,
+    WORKOUT_PLAN_WIZARD_STEP_MIN,
+    WORKOUT_PLAN_WIZARD_STEP_MAX,
     WEIGHT_UNITS,
     OWNERSHIP_TYPES,
     DEFAULT_WORKOUT_PLAN_ICON,
@@ -14,6 +17,39 @@ import {
     ACTIVITY_DURATION_MINUTES_MAX,
     MAX_DAY_ACTIVITIES,
 } from './workout-plan.constants.js';
+
+const isOwnerDraft = (doc) => {
+    const owner = typeof doc?.ownerDocument === 'function' ? doc.ownerDocument() : doc;
+    return owner?.status === 'draft';
+};
+
+const draftMetaSchema = new mongoose.Schema(
+    {
+        currentStep: {
+            type: Number,
+            min: [
+                WORKOUT_PLAN_WIZARD_STEP_MIN,
+                `Draft step must be between ${WORKOUT_PLAN_WIZARD_STEP_MIN} and ${WORKOUT_PLAN_WIZARD_STEP_MAX}`,
+            ],
+            max: [
+                WORKOUT_PLAN_WIZARD_STEP_MAX,
+                `Draft step must be between ${WORKOUT_PLAN_WIZARD_STEP_MIN} and ${WORKOUT_PLAN_WIZARD_STEP_MAX}`,
+            ],
+            default: 0,
+        },
+        clientId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'User',
+            default: null,
+        },
+        revision: {
+            type: Number,
+            min: [0, 'Draft revision cannot be negative'],
+            default: 0,
+        },
+    },
+    { _id: false }
+);
 
 /**
  * Lightweight exercise catalog snapshot stored on plan exercises.
@@ -107,7 +143,14 @@ export const planExerciseSchema = new mongoose.Schema(
         exerciseId: {
             type: mongoose.Schema.Types.ObjectId,
             ref: 'Exercise',
-            required: [true, 'Exercise ID is required'],
+            default: null,
+            validate: {
+                validator(value) {
+                    if (isOwnerDraft(this)) return true;
+                    return value != null;
+                },
+                message: 'Exercise ID is required',
+            },
         },
         order: {
             type: Number,
@@ -126,8 +169,15 @@ export const planExerciseSchema = new mongoose.Schema(
         },
         restBetweenSets: {
             type: Number,
-            required: [true, 'Rest between sets is required'],
             min: [0, 'Rest between sets cannot be negative'],
+            default: null,
+            validate: {
+                validator(value) {
+                    if (isOwnerDraft(this)) return true;
+                    return value != null;
+                },
+                message: 'Rest between sets is required',
+            },
         },
         notes: {
             type: String,
@@ -161,9 +211,16 @@ export const activitySnapshotSchema = new mongoose.Schema(
     {
         name: {
             type: String,
-            required: [true, 'Activity snapshot name is required'],
             trim: true,
             maxlength: [120, 'Activity snapshot name cannot exceed 120 characters'],
+            default: '',
+            validate: {
+                validator(value) {
+                    if (isOwnerDraft(this)) return true;
+                    return typeof value === 'string' && value.trim().length >= 1;
+                },
+                message: 'Activity snapshot name is required',
+            },
         },
         thumbnailUrl: {
             type: String,
@@ -181,10 +238,17 @@ export const warmupActivitySchema = new mongoose.Schema(
     {
         activityType: {
             type: String,
-            required: [true, 'Warm-up activity type is required'],
             enum: {
-                values: WARMUP_ACTIVITY_TYPES,
+                values: [...WARMUP_ACTIVITY_TYPES, null],
                 message: 'Invalid warm-up activity type',
+            },
+            default: null,
+            validate: {
+                validator(value) {
+                    if (isOwnerDraft(this)) return true;
+                    return value != null;
+                },
+                message: 'Warm-up activity type is required',
             },
         },
         order: {
@@ -194,7 +258,6 @@ export const warmupActivitySchema = new mongoose.Schema(
         },
         durationMinutes: {
             type: Number,
-            required: [true, 'Warm-up duration is required'],
             min: [
                 ACTIVITY_DURATION_MINUTES_MIN,
                 `Warm-up duration must be at least ${ACTIVITY_DURATION_MINUTES_MIN} minute`,
@@ -203,13 +266,28 @@ export const warmupActivitySchema = new mongoose.Schema(
                 ACTIVITY_DURATION_MINUTES_MAX,
                 `Warm-up duration cannot exceed ${ACTIVITY_DURATION_MINUTES_MAX} minutes`,
             ],
+            default: null,
+            validate: {
+                validator(value) {
+                    if (isOwnerDraft(this)) return true;
+                    return value != null;
+                },
+                message: 'Warm-up duration is required',
+            },
         },
         intensity: {
             type: String,
-            required: [true, 'Warm-up intensity is required'],
             enum: {
-                values: ACTIVITY_INTENSITIES,
+                values: [...ACTIVITY_INTENSITIES, null],
                 message: 'Intensity must be low, moderate, or high',
+            },
+            default: null,
+            validate: {
+                validator(value) {
+                    if (isOwnerDraft(this)) return true;
+                    return value != null;
+                },
+                message: 'Warm-up intensity is required',
             },
         },
         notes: {
@@ -225,7 +303,14 @@ export const warmupActivitySchema = new mongoose.Schema(
         },
         activitySnapshot: {
             type: activitySnapshotSchema,
-            required: [true, 'Warm-up activity snapshot is required'],
+            default: null,
+            validate: {
+                validator(value) {
+                    if (isOwnerDraft(this)) return true;
+                    return value != null;
+                },
+                message: 'Warm-up activity snapshot is required',
+            },
         },
     },
     { _id: true }
@@ -238,20 +323,33 @@ export const cardioActivitySchema = new mongoose.Schema(
     {
         activityType: {
             type: String,
-            required: [true, 'Cardio activity type is required'],
             enum: {
-                values: CARDIO_ACTIVITY_TYPES,
+                values: [...CARDIO_ACTIVITY_TYPES, null],
                 message: 'Invalid cardio activity type',
+            },
+            default: null,
+            validate: {
+                validator(value) {
+                    if (isOwnerDraft(this)) return true;
+                    return value != null;
+                },
+                message: 'Cardio activity type is required',
             },
         },
         protocol: {
             type: String,
-            required: [true, 'Cardio protocol is required'],
             enum: {
-                values: CARDIO_PROTOCOLS,
+                values: [...CARDIO_PROTOCOLS, null],
                 message: 'Cardio protocol must be continuous or interval',
             },
             default: 'continuous',
+            validate: {
+                validator(value) {
+                    if (isOwnerDraft(this)) return true;
+                    return value != null;
+                },
+                message: 'Cardio protocol is required',
+            },
         },
         order: {
             type: Number,
@@ -260,7 +358,6 @@ export const cardioActivitySchema = new mongoose.Schema(
         },
         durationMinutes: {
             type: Number,
-            required: [true, 'Cardio duration is required'],
             min: [
                 ACTIVITY_DURATION_MINUTES_MIN,
                 `Cardio duration must be at least ${ACTIVITY_DURATION_MINUTES_MIN} minute`,
@@ -269,13 +366,28 @@ export const cardioActivitySchema = new mongoose.Schema(
                 ACTIVITY_DURATION_MINUTES_MAX,
                 `Cardio duration cannot exceed ${ACTIVITY_DURATION_MINUTES_MAX} minutes`,
             ],
+            default: null,
+            validate: {
+                validator(value) {
+                    if (isOwnerDraft(this)) return true;
+                    return value != null;
+                },
+                message: 'Cardio duration is required',
+            },
         },
         intensity: {
             type: String,
-            required: [true, 'Cardio intensity is required'],
             enum: {
-                values: ACTIVITY_INTENSITIES,
+                values: [...ACTIVITY_INTENSITIES, null],
                 message: 'Intensity must be low, moderate, or high',
+            },
+            default: null,
+            validate: {
+                validator(value) {
+                    if (isOwnerDraft(this)) return true;
+                    return value != null;
+                },
+                message: 'Cardio intensity is required',
             },
         },
         distanceKm: {
@@ -316,7 +428,14 @@ export const cardioActivitySchema = new mongoose.Schema(
         },
         activitySnapshot: {
             type: activitySnapshotSchema,
-            required: [true, 'Cardio activity snapshot is required'],
+            default: null,
+            validate: {
+                validator(value) {
+                    if (isOwnerDraft(this)) return true;
+                    return value != null;
+                },
+                message: 'Cardio activity snapshot is required',
+            },
         },
     },
     { _id: true }
@@ -333,12 +452,25 @@ export const workoutDaySchema = new mongoose.Schema(
             min: [1, 'Day number must be between 1 and 7'],
             max: [7, 'Day number must be between 1 and 7'],
         },
+        kind: {
+            type: String,
+            enum: {
+                values: WORKOUT_DAY_KINDS,
+                message: 'Day kind must be training or rest',
+            },
+        },
         name: {
             type: String,
-            required: [true, 'Day name is required'],
             trim: true,
-            minlength: [1, 'Day name is required'],
             maxlength: [120, 'Day name cannot exceed 120 characters'],
+            default: '',
+            validate: {
+                validator(value) {
+                    if (isOwnerDraft(this)) return true;
+                    return typeof value === 'string' && value.trim().length >= 1;
+                },
+                message: 'Day name is required',
+            },
         },
         description: {
             type: String,
@@ -415,10 +547,19 @@ const workoutPlanSchema = new mongoose.Schema(
         },
         name: {
             type: String,
-            required: [true, 'Plan name is required'],
             trim: true,
-            minlength: [2, 'Plan name must be at least 2 characters'],
             maxlength: [120, 'Plan name cannot exceed 120 characters'],
+            default: '',
+            validate: {
+                validator(value) {
+                    if (this.status === 'draft') return true;
+                    return typeof value === 'string' && value.trim().length >= 2;
+                },
+                message: (props) =>
+                    typeof props?.value === 'string' && props.value.trim().length === 1
+                        ? 'Plan name must be at least 2 characters'
+                        : 'Plan name is required',
+            },
         },
         description: {
             type: String,
@@ -428,29 +569,57 @@ const workoutPlanSchema = new mongoose.Schema(
         },
         duration: {
             type: Number,
-            required: [true, 'Duration is required'],
-            min: [1, 'Duration must be at least 1 week'],
+            min: [0, 'Duration cannot be negative'],
+            default: null,
+            validate: {
+                validator(value) {
+                    if (this.status === 'draft') return true;
+                    return value != null;
+                },
+                message: 'Duration is required',
+            },
         },
         daysPerWeek: {
             type: Number,
-            required: [true, 'Days per week is required'],
-            min: [1, 'Days per week must be between 1 and 7'],
+            min: [0, 'Days per week cannot be negative'],
             max: [7, 'Days per week must be between 1 and 7'],
+            default: null,
+            validate: {
+                validator(value) {
+                    if (this.status === 'draft') return true;
+                    return value != null && value >= 1 && value <= 7;
+                },
+                message: 'Days per week must be between 1 and 7',
+            },
         },
         goal: {
             type: String,
-            required: [true, 'Goal is required'],
             enum: {
-                values: WORKOUT_GOALS,
+                values: [...WORKOUT_GOALS, null],
                 message: 'Invalid workout goal',
+            },
+            default: null,
+            validate: {
+                validator(value) {
+                    if (this.status === 'draft') return true;
+                    return value != null;
+                },
+                message: 'Goal is required',
             },
         },
         level: {
             type: String,
-            required: [true, 'Level is required'],
             enum: {
-                values: WORKOUT_LEVELS,
+                values: [...WORKOUT_LEVELS, null],
                 message: 'Invalid workout level',
+            },
+            default: null,
+            validate: {
+                validator(value) {
+                    if (this.status === 'draft') return true;
+                    return value != null;
+                },
+                message: 'Level is required',
             },
         },
         workoutDays: {
@@ -482,6 +651,10 @@ const workoutPlanSchema = new mongoose.Schema(
             trim: true,
             maxlength: [500, 'Plan notes cannot exceed 500 characters'],
             default: null,
+        },
+        draftMeta: {
+            type: draftMetaSchema,
+            default: undefined,
         },
     },
     {
@@ -662,6 +835,33 @@ workoutPlanSchema.index({ trainerId: 1, isTemplate: 1, status: 1 });
 workoutPlanSchema.index({ trainerId: 1, goal: 1 });
 workoutPlanSchema.index({ trainerId: 1, level: 1 });
 workoutPlanSchema.index({ 'ownership.type': 1, 'ownership.trainerId': 1, status: 1, createdAt: -1 });
+workoutPlanSchema.index({ 'ownership.type': 1, 'ownership.trainerId': 1, status: 1, updatedAt: -1 });
+workoutPlanSchema.index(
+    {
+        'ownership.type': 1,
+        'ownership.trainerId': 1,
+        'draftMeta.clientId': 1,
+        updatedAt: -1,
+    },
+    {
+        name: 'trainer_client_drafts_updated_idx',
+        partialFilterExpression: {
+            status: 'draft',
+            'draftMeta.clientId': { $type: 'objectId' },
+        },
+    }
+);
+workoutPlanSchema.index(
+    { 'draftMeta.clientId': 1 },
+    {
+        unique: true,
+        name: 'draftMeta_clientId_1_draft_unique',
+        partialFilterExpression: {
+            status: 'draft',
+            'draftMeta.clientId': { $type: 'objectId' },
+        },
+    }
+);
 workoutPlanSchema.index({ 'ownership.type': 1, isTemplate: 1, status: 1 });
 
 /**

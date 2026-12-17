@@ -6,6 +6,7 @@ export const HEALTH_REFERENCE_CATEGORIES = Object.freeze([
     'allergy',
     'dietary_restriction',
     'body_area',
+    'medical_condition',
 ]);
 
 export const HEALTH_REFERENCE_STATUSES = Object.freeze(['active', 'inactive']);

@@ -9,6 +9,7 @@ import {
     resolveSubscriptionDaysUntilEnd,
     utcCalendarDayMs,
 } from './client.subscription-attention.js';
+import { signAvatarReadUrl } from '../avatars/avatar-upload.service.js';
 
 export const SUMMARY_PREVIEW_LIMIT = 5;
 
@@ -18,7 +19,7 @@ export {
 };
 
 const SUMMARY_CLIENT_SELECT =
-    '_id firstName lastName startDate packageDuration endDate';
+    '_id firstName lastName avatarKey startDate packageDuration endDate';
 
 /**
  * @param {import('mongoose').LeanDocument|object} client
@@ -155,6 +156,48 @@ export function summarizeClientRoster(roster, now = new Date()) {
     };
 }
 
+const attachSummaryAvatars = async (summary, roster) => {
+    const sections = [
+        summary.needsAttention,
+        summary.recentlyExpired,
+        summary.expiringSoon,
+        summary.expiresToday,
+    ];
+    const keyById = new Map(
+        roster
+            .filter((client) => client?.avatarKey)
+            .map((client) => [String(client._id), client.avatarKey])
+    );
+    if (keyById.size === 0) return summary;
+
+    const previewKeys = new Set();
+    for (const section of sections) {
+        for (const item of section?.clients ?? []) {
+            const key = keyById.get(String(item.id));
+            if (key) previewKeys.add(key);
+        }
+    }
+    if (previewKeys.size === 0) return summary;
+
+    const signedByKey = new Map();
+    await Promise.all(
+        [...previewKeys].map(async (key) => {
+            const signed = await signAvatarReadUrl(key);
+            signedByKey.set(key, signed.avatarUrl ?? null);
+        })
+    );
+
+    for (const section of sections) {
+        for (const item of section?.clients ?? []) {
+            const key = keyById.get(String(item.id));
+            if (key) {
+                item.avatar = signedByKey.get(key) ?? null;
+            }
+        }
+    }
+    return summary;
+};
+
 /**
  * One lean roster query for all summary cards in the current list scope.
  *
@@ -166,5 +209,6 @@ export async function buildClientListSummary(scopeQuery, now = new Date()) {
         .select(SUMMARY_CLIENT_SELECT)
         .lean();
 
-    return summarizeClientRoster(roster, now);
+    const summary = summarizeClientRoster(roster, now);
+    return attachSummaryAvatars(summary, roster);
 }

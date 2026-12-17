@@ -410,13 +410,14 @@ async function main() {
         body: { ...basePlan, name: 'Survive Archive Plan' },
     });
     const survivePlanId = survivePlan.json?.data?.workoutPlan?.id;
-    await request('POST', `/workout-plans/${survivePlanId}/assignments`, {
+    const surviveAssign = await request('POST', `/workout-plans/${survivePlanId}/assignments`, {
         token: tokenA,
         body: {
             clientIds: [client._id.toString()],
             startDate: new Date().toISOString(),
         },
     });
+    const surviveAssignId = surviveAssign.json?.data?.assignments?.[0]?.id;
     await request('DELETE', `/workout-plans/${survivePlanId}`, { token: tokenA });
     const surviveGet = await request('GET', `/workout-plans/${survivePlanId}/assignments`, {
         token: tokenA,
@@ -425,6 +426,12 @@ async function main() {
         pass('Assignment survives plan archive');
     } else {
         fail('Assignment survives plan archive', JSON.stringify(surviveGet.json));
+    }
+    if (surviveAssignId) {
+        await request('PATCH', `/workout-plans/${survivePlanId}/assignments/${surviveAssignId}`, {
+            token: tokenA,
+            body: { status: 'cancelled' },
+        });
     }
 
     const draftPlan = await request('POST', '/workout-plans', {
@@ -469,6 +476,22 @@ async function main() {
         role: 'client',
         trainer: trainerA._id,
     });
+    const clientThree = await User.create({
+        firstName: 'Client',
+        lastName: 'Three',
+        email: `client3-wp-${suffix}@test.com`,
+        password,
+        role: 'client',
+        trainer: trainerA._id,
+    });
+    const clientFour = await User.create({
+        firstName: 'Client',
+        lastName: 'Four',
+        email: `client4-wp-${suffix}@test.com`,
+        password,
+        role: 'client',
+        trainer: trainerA._id,
+    });
 
     const activePlan = await request('POST', '/workout-plans', {
         token: tokenA,
@@ -494,17 +517,28 @@ async function main() {
         body: { ...basePlan, name: 'Bulk Assign Plan' },
     });
     const bulkPlanId = bulkPlan.json?.data?.workoutPlan?.id;
-    const bulkAssign = await request('POST', `/workout-plans/${bulkPlanId}/assignments`, {
+    const bulkAssignBlocked = await request('POST', `/workout-plans/${bulkPlanId}/assignments`, {
         token: tokenA,
         body: {
             clientIds: [client._id.toString(), clientTwo._id.toString()],
             startDate: new Date().toISOString(),
         },
     });
-    if (bulkAssign.status === 201 && bulkAssign.json?.data?.assignments?.length === 2) {
-        pass('Bulk assign multiple clients');
+    const bulkAssign = await request('POST', `/workout-plans/${bulkPlanId}/assignments`, {
+        token: tokenA,
+        body: {
+            clientIds: [clientTwo._id.toString(), clientThree._id.toString()],
+            startDate: new Date().toISOString(),
+        },
+    });
+    if (
+        bulkAssignBlocked.status === 409 &&
+        bulkAssign.status === 201 &&
+        bulkAssign.json?.data?.assignments?.length === 2
+    ) {
+        pass('Bulk assign multiple clients (and block client with existing current plan)');
     } else {
-        fail('Bulk assign multiple clients', JSON.stringify(bulkAssign.json));
+        fail('Bulk assign multiple clients', JSON.stringify({ bulkAssignBlocked: bulkAssignBlocked.json, bulkAssign: bulkAssign.json }));
     }
 
     const foreignPlan = await request('POST', '/workout-plans', {
@@ -550,14 +584,14 @@ async function main() {
     await PlanAssignment.create({
         trainerId: trainerA._id,
         planId: coexistPlanId,
-        clientId: client._id,
+        clientId: clientFour._id,
         startDate: new Date(),
         status: 'completed',
     });
     const reassignAfterCompleted = await request('POST', `/workout-plans/${coexistPlanId}/assignments`, {
         token: tokenA,
         body: {
-            clientIds: [client._id.toString()],
+            clientIds: [clientFour._id.toString()],
             startDate: new Date().toISOString(),
         },
     });
@@ -594,7 +628,7 @@ async function main() {
     await PlanAssignment.deleteMany({ trainerId: { $in: [trainerA._id, trainerB._id] } });
     await Exercise.deleteMany({ _id: { $in: [ownExercise._id, foreignExercise._id] } });
     await User.deleteMany({
-        _id: { $in: [trainerA._id, trainerB._id, client._id, clientTwo._id, foreignClient._id] },
+        _id: { $in: [trainerA._id, trainerB._id, client._id, clientTwo._id, clientThree._id, clientFour._id, foreignClient._id] },
     });
 
     await mongoose.disconnect();

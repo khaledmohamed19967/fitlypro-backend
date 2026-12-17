@@ -6,6 +6,7 @@ import {
     MEAL_TYPES,
     OWNERSHIP_TYPES,
     DEFAULT_NUTRITION_PLAN_ICON,
+    NUTRITION_DRAFT_ACTIVITY_LEVELS,
     MAX_NUTRITION_DAYS,
     MAX_WEEKLY_NUTRITION_DAYS,
     MAX_MEALS_PER_DAY,
@@ -36,26 +37,62 @@ const ownershipSchema = new mongoose.Schema(
     { _id: false }
 );
 
+const isOwnerDraft = (doc) => {
+    const owner = typeof doc?.ownerDocument === 'function' ? doc.ownerDocument() : doc;
+    return owner?.status === 'draft';
+};
+
+const draftMetaSchema = new mongoose.Schema(
+    {
+        clientId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'User',
+            default: null,
+        },
+        currentStep: {
+            type: Number,
+            min: 0,
+            default: 0,
+            validate: { validator: Number.isInteger, message: 'Draft currentStep must be an integer' },
+        },
+        revision: {
+            type: Number,
+            min: 0,
+            default: 0,
+            validate: { validator: Number.isInteger, message: 'Draft revision must be an integer' },
+        },
+        activityLevel: {
+            type: String,
+            enum: {
+                values: NUTRITION_DRAFT_ACTIVITY_LEVELS,
+                message: 'Invalid nutrition draft activity level',
+            },
+            default: undefined,
+        },
+    },
+    { _id: false }
+);
+
 const macroTargetsSchema = new mongoose.Schema(
     {
         calories: {
             type: Number,
-            required: [true, 'Target calories is required'],
+            required: [function requiredForActivePlan() { return !isOwnerDraft(this); }, 'Target calories is required'],
             min: [1, 'Target calories must be greater than 0'],
         },
         protein: {
             type: Number,
-            required: [true, 'Target protein is required'],
+            required: [function requiredForActivePlan() { return !isOwnerDraft(this); }, 'Target protein is required'],
             min: [0, 'Target protein cannot be negative'],
         },
         carbs: {
             type: Number,
-            required: [true, 'Target carbs is required'],
+            required: [function requiredForActivePlan() { return !isOwnerDraft(this); }, 'Target carbs is required'],
             min: [0, 'Target carbs cannot be negative'],
         },
         fat: {
             type: Number,
-            required: [true, 'Target fat is required'],
+            required: [function requiredForActivePlan() { return !isOwnerDraft(this); }, 'Target fat is required'],
             min: [0, 'Target fat cannot be negative'],
         },
     },
@@ -176,21 +213,21 @@ export const planFoodItemSchema = new mongoose.Schema(
         foodId: {
             type: mongoose.Schema.Types.ObjectId,
             ref: 'Food',
-            required: [true, 'Food ID is required'],
+            required: [function requiredForActivePlan() { return !isOwnerDraft(this); }, 'Food ID is required'],
         },
         order: {
             type: Number,
-            required: [true, 'Food item order is required'],
+            required: [function requiredForActivePlan() { return !isOwnerDraft(this); }, 'Food item order is required'],
             min: [1, 'Food item order must be at least 1'],
         },
         quantity: {
             type: Number,
-            required: [true, 'Quantity is required'],
+            required: [function requiredForActivePlan() { return !isOwnerDraft(this); }, 'Quantity is required'],
             min: [0, 'Quantity must be greater than 0'],
         },
         unit: {
             type: String,
-            required: [true, 'Unit is required'],
+            required: [function requiredForActivePlan() { return !isOwnerDraft(this); }, 'Unit is required'],
             enum: {
                 values: SERVING_UNITS,
                 message: 'Unit must be g, kg, ml, l, piece, or serving',
@@ -211,7 +248,7 @@ export const planFoodItemSchema = new mongoose.Schema(
         },
         foodSnapshot: {
             type: foodSnapshotSchema,
-            required: [true, 'Food snapshot is required'],
+            required: [function requiredForActivePlan() { return !isOwnerDraft(this); }, 'Food snapshot is required'],
         },
     },
     { _id: true }
@@ -221,14 +258,17 @@ export const mealSchema = new mongoose.Schema(
     {
         order: {
             type: Number,
-            required: [true, 'Meal order is required'],
+            required: [function requiredForActivePlan() { return !isOwnerDraft(this); }, 'Meal order is required'],
             min: [1, 'Meal order must be at least 1'],
         },
         name: {
             type: String,
-            required: [true, 'Meal name is required'],
+            required: [function requiredForActivePlan() { return !isOwnerDraft(this); }, 'Meal name is required'],
             trim: true,
-            minlength: [1, 'Meal name is required'],
+            validate: {
+                validator(value) { return isOwnerDraft(this) || (typeof value === 'string' && value.trim().length >= 1); },
+                message: 'Meal name is required',
+            },
             maxlength: [120, 'Meal name cannot exceed 120 characters'],
         },
         mealType: {
@@ -269,7 +309,7 @@ export const nutritionDaySchema = new mongoose.Schema(
     {
         dayNumber: {
             type: Number,
-            required: [true, 'Day number is required'],
+            required: [function requiredForActivePlan() { return !isOwnerDraft(this); }, 'Day number is required'],
             min: [1, `Day number must be between 1 and ${MAX_NUTRITION_DAYS}`],
             max: [MAX_NUTRITION_DAYS, `Day number must be between 1 and ${MAX_NUTRITION_DAYS}`],
         },
@@ -307,7 +347,7 @@ export const planInstructionEntrySchema = new mongoose.Schema(
     {
         instruction: {
             type: String,
-            required: [true, 'Instruction is required'],
+            required: [function requiredForActivePlan() { return !isOwnerDraft(this); }, 'Instruction is required'],
             trim: true,
             maxlength: [
                 MAX_INSTRUCTION_LENGTH,
@@ -316,7 +356,7 @@ export const planInstructionEntrySchema = new mongoose.Schema(
         },
         order: {
             type: Number,
-            required: [true, 'Instruction order is required'],
+            required: [function requiredForActivePlan() { return !isOwnerDraft(this); }, 'Instruction order is required'],
             min: [1, 'Instruction order must be at least 1'],
         },
     },
@@ -349,9 +389,13 @@ const nutritionPlanSchema = new mongoose.Schema(
         },
         name: {
             type: String,
-            required: [true, 'Plan name is required'],
+            default: '',
+            required: [function requiredForActivePlan() { return !isOwnerDraft(this); }, 'Plan name is required'],
             trim: true,
-            minlength: [2, 'Plan name must be at least 2 characters'],
+            validate: {
+                validator(value) { return isOwnerDraft(this) || (typeof value === 'string' && value.trim().length >= 2); },
+                message: 'Plan name must be at least 2 characters',
+            },
             maxlength: [120, 'Plan name cannot exceed 120 characters'],
         },
         description: {
@@ -362,7 +406,7 @@ const nutritionPlanSchema = new mongoose.Schema(
         },
         goal: {
             type: String,
-            required: [true, 'Goal is required'],
+            required: [function requiredForActivePlan() { return !isOwnerDraft(this); }, 'Goal is required'],
             enum: {
                 values: NUTRITION_GOALS,
                 message: 'Invalid nutrition goal',
@@ -370,12 +414,12 @@ const nutritionPlanSchema = new mongoose.Schema(
         },
         duration: {
             type: Number,
-            required: [true, 'Duration is required'],
+            required: [function requiredForActivePlan() { return !isOwnerDraft(this); }, 'Duration is required'],
             min: [1, 'Duration must be at least 1 week'],
         },
         daysCount: {
             type: Number,
-            required: [true, 'Days count is required'],
+            required: [function requiredForActivePlan() { return !isOwnerDraft(this); }, 'Days count is required'],
             min: [1, `Days count must be between 1 and ${MAX_NUTRITION_DAYS}`],
             max: [MAX_NUTRITION_DAYS, `Days count must be between 1 and ${MAX_NUTRITION_DAYS}`],
         },
@@ -389,7 +433,7 @@ const nutritionPlanSchema = new mongoose.Schema(
         },
         macroTargets: {
             type: macroTargetsSchema,
-            required: [true, 'Macro targets are required'],
+            required: [function requiredForActivePlan() { return !isOwnerDraft(this); }, 'Macro targets are required'],
         },
         nutritionDays: {
             type: [nutritionDaySchema],
@@ -434,6 +478,10 @@ const nutritionPlanSchema = new mongoose.Schema(
                 message: 'Status must be draft, active, or archived',
             },
             default: 'active',
+        },
+        draftMeta: {
+            type: draftMetaSchema,
+            default: undefined,
         },
         notes: {
             type: String,
@@ -580,6 +628,31 @@ nutritionPlanSchema.pre('validate', function validateFoodItemOrders() {
 
 nutritionPlanSchema.index({ trainerId: 1, status: 1, createdAt: -1 });
 nutritionPlanSchema.index({ 'ownership.type': 1, 'ownership.trainerId': 1, status: 1, createdAt: -1 });
+nutritionPlanSchema.index(
+    { 'ownership.type': 1, 'ownership.trainerId': 1, status: 1, updatedAt: -1 },
+    { name: 'trainer_drafts_updated_idx', partialFilterExpression: { status: 'draft' } }
+);
+nutritionPlanSchema.index(
+    { 'ownership.type': 1, 'ownership.trainerId': 1, 'draftMeta.clientId': 1, updatedAt: -1 },
+    {
+        name: 'trainer_client_drafts_updated_idx',
+        partialFilterExpression: {
+            status: 'draft',
+            'draftMeta.clientId': { $type: 'objectId' },
+        },
+    }
+);
+nutritionPlanSchema.index(
+    { 'draftMeta.clientId': 1 },
+    {
+        unique: true,
+        name: 'draftMeta_clientId_1_draft_unique',
+        partialFilterExpression: {
+            status: 'draft',
+            'draftMeta.clientId': { $type: 'objectId' },
+        },
+    }
+);
 nutritionPlanSchema.index({ 'ownership.type': 1, isTemplate: 1, status: 1 });
 
 nutritionPlanSchema.index(

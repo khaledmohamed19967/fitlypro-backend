@@ -3,10 +3,12 @@ import {
     getCurrentClientSubscription,
     getClientSubscriptionHistory,
     createClientSubscription,
+    updateClientSubscription,
     cancelClientSubscription,
 } from './client-subscription.controller.js';
 import {
     validateCreateSubscription,
+    validateUpdateSubscription,
     validateSubscriptionHistoryQuery,
 } from './client-subscription.validator.js';
 import { validate, validateQuery } from '../../middlewares/validate.js';
@@ -25,6 +27,7 @@ router.post('/cancel', cancelClientSubscription);
 router
     .route('/')
     .get(getCurrentClientSubscription)
-    .post(validate(validateCreateSubscription), createClientSubscription);
+    .post(validate(validateCreateSubscription), createClientSubscription)
+    .patch(validateUpdateSubscription, updateClientSubscription);
 
 export default router;

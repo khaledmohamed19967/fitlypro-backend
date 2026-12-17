@@ -123,6 +123,20 @@ const userSchema = new mongoose.Schema(
             type: mongoose.Schema.Types.ObjectId,
             ref: 'ClientRegistrationRequest',
         },
+        avatarKey: {
+            type: String,
+            default: null,
+            select: false,
+            validate: {
+                validator(value) {
+                    if (value == null || value === '') return true;
+                    return /^profile-avatars\/(trainer|prospect|self)\/[a-f0-9]{24}\/[0-9a-f-]{36}\.(jpg|png)$/i.test(
+                        value
+                    );
+                },
+                message: 'Invalid avatar storage reference',
+            },
+        },
 
         // === FITNESS INFORMATION (Optional - for clients) ===
         primaryFitnessGoal: {
@@ -194,6 +208,21 @@ const userSchema = new mongoose.Schema(
             type: String,
             maxlength: [500, 'Medical conditions cannot exceed 500 characters'],
         },
+        medicalConditionOptionIds: {
+            type: [
+                {
+                    type: mongoose.Schema.Types.ObjectId,
+                    ref: 'HealthReferenceOption',
+                },
+            ],
+            default: [],
+        },
+        medicalConditionOther: {
+            type: String,
+            trim: true,
+            maxlength: [500, 'Medical condition details cannot exceed 500 characters'],
+            default: null,
+        },
         injuries: {
             type: String,
             maxlength: [500, 'Injuries cannot exceed 500 characters'],
@@ -237,6 +266,7 @@ const userSchema = new mongoose.Schema(
             transform(_doc, ret) {
                 if (ret && typeof ret === 'object') {
                     delete ret.password;
+                    delete ret.avatarKey;
                 }
                 return ret;
             },
@@ -349,6 +379,9 @@ userSchema.methods.getPublicProfile = function () {
         gender: this.gender,
         dateOfBirth: this.dateOfBirth,
         isActive: this.isActive,
+        avatar: null,
+        avatarUrl: null,
+        avatarUrlExpiresAt: null,
         trainer: this.trainer,
         // Fitness data (optional, for clients)
         primaryFitnessGoal: this.primaryFitnessGoal,
@@ -365,6 +398,10 @@ userSchema.methods.getPublicProfile = function () {
         endDate: this.endDate,
         additionalNotes: this.additionalNotes,
         medicalConditions: this.medicalConditions,
+        medicalConditionOptionIds: (this.medicalConditionOptionIds ?? []).map((id) =>
+            id.toString()
+        ),
+        medicalConditionOther: this.medicalConditionOther ?? null,
         injuries: this.injuries,
         injuryAreaOptionIds: (this.injuryAreaOptionIds ?? []).map((id) =>
             id.toString()

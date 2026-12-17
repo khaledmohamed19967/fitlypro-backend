@@ -5,6 +5,7 @@ import {
     getWorkoutPlanById,
     createWorkoutPlan,
     updateWorkoutPlan,
+    finalizeWorkoutPlan,
     archiveWorkoutPlan,
     cloneWorkoutPlan,
     createAssignments,
@@ -12,8 +13,7 @@ import {
     cancelWorkoutAssignment,
 } from './workout-plan.controller.js';
 import {
-    validateCreateWorkoutPlan,
-    validateUpdateWorkoutPlan,
+    validateCreateWorkoutPlanBody,
     validateCreateAssignment,
     validateCancelWorkoutAssignment,
     validateCloneWorkoutPlan,
@@ -33,7 +33,7 @@ router.use(authorize('trainer', 'admin'));
 
 router.get('/summary', getWorkoutPlanSummary);
 
-router.route('/').get(getWorkoutPlans).post(validate(validateCreateWorkoutPlan), createWorkoutPlan);
+router.route('/').get(getWorkoutPlans).post(validateCreateWorkoutPlanBody, createWorkoutPlan);
 
 router
     .route('/:id/assignments')
@@ -46,10 +46,12 @@ router
 
 router.route('/:id/clone').post(validate(validateCloneWorkoutPlan), cloneWorkoutPlan);
 
+router.route('/:id/finalize').post(finalizeWorkoutPlan);
+
 router
     .route('/:id')
     .get(getWorkoutPlanById)
-    .patch(validate(validateUpdateWorkoutPlan), updateWorkoutPlan)
+    .patch(updateWorkoutPlan)
     .delete(archiveWorkoutPlan);
 
 export default router;

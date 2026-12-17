@@ -212,12 +212,15 @@ export const enrichClientPublicProfileWithInjuryAreas = async (publicProfile) =>
     }
 
     const ids = publicProfile.injuryAreaOptionIds ?? [];
-    const map = await loadHealthOptionsMap(ids);
+    const medicalConditionIds = publicProfile.medicalConditionOptionIds ?? [];
+    const map = await loadHealthOptionsMap([...ids, ...medicalConditionIds]);
     const injuryAreaOptions = mapOrderedHealthOptions(ids, map);
+    const medicalConditionOptions = mapOrderedHealthOptions(medicalConditionIds, map);
 
     return {
         ...publicProfile,
         injuryAreaOptions,
+        medicalConditionOptions,
     };
 };
 

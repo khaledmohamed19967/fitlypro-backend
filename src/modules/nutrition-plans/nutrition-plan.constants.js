@@ -14,6 +14,14 @@ export const NUTRITION_GOALS = Object.freeze([
 
 export const NUTRITION_PLAN_STATUSES = Object.freeze(['draft', 'active', 'archived']);
 
+/** Wizard calorie-step activity. Distinct from the client nutrition-profile activity enum. */
+export const NUTRITION_DRAFT_ACTIVITY_LEVELS = Object.freeze([
+    'mostly_seated',
+    'lightly_active',
+    'moderately_active',
+    'very_active',
+]);
+
 export const MEAL_TYPES = Object.freeze([
     'breakfast',
     'morning_snack',

@@ -14,6 +14,7 @@ import {
     MAX_VITAMINS,
     MAX_INSTRUCTION_LENGTH,
     SCHEDULE_MODES,
+    NUTRITION_DRAFT_ACTIVITY_LEVELS,
     DEFAULT_SCHEDULE_MODE,
 } from './nutrition-plan.constants.js';
 import {
@@ -37,6 +38,8 @@ const objectIdSchema = Joi.string()
         'string.hex': 'Must be a valid ObjectId',
         'string.length': 'Must be a valid ObjectId',
     });
+
+const nonNegativeInteger = Joi.number().integer().min(0);
 
 const forbiddenServerFields = {
     trainerId: Joi.forbidden(),
@@ -360,6 +363,175 @@ export const validateUpdateNutritionPlan = Joi.object({
     }
 
     return value;
+});
+
+const draftActivityLevelSchema = Joi.string()
+    .valid(...NUTRITION_DRAFT_ACTIVITY_LEVELS)
+    .optional()
+    .allow(null);
+
+const draftMetaCreateSchema = Joi.object({
+    clientId: objectIdSchema.optional().allow(null),
+    currentStep: nonNegativeInteger.optional(),
+    activityLevel: draftActivityLevelSchema,
+    revision: Joi.forbidden(),
+    trainerId: Joi.forbidden(),
+    ownership: Joi.forbidden(),
+});
+
+const draftMetaUpdateSchema = Joi.object({
+    clientId: objectIdSchema.optional().allow(null),
+    currentStep: nonNegativeInteger.optional(),
+    activityLevel: draftActivityLevelSchema,
+    revision: nonNegativeInteger.required().messages({
+        'any.required': 'Expected draft revision is required',
+        'number.base': 'Expected draft revision must be a non-negative integer',
+        'number.integer': 'Expected draft revision must be a non-negative integer',
+        'number.min': 'Expected draft revision must be a non-negative integer',
+    }),
+    trainerId: Joi.forbidden(),
+    ownership: Joi.forbidden(),
+});
+
+const draftMacroTargetsSchema = Joi.object({
+    calories: Joi.number().greater(0).optional(),
+    protein: Joi.number().min(0).optional(),
+    carbs: Joi.number().min(0).optional(),
+    fat: Joi.number().min(0).optional(),
+});
+
+const draftFoodItemSchema = Joi.object({
+    _id: objectIdSchema.optional(),
+    foodId: objectIdSchema.optional(),
+    order: Joi.number().integer().min(1).optional(),
+    quantity: Joi.number().greater(0).optional(),
+    unit: Joi.string().valid(...SERVING_UNITS).optional(),
+    selectedServingId: Joi.string().trim().max(64).optional().allow('', null),
+    notes: Joi.string().trim().max(200).optional().allow('', null),
+    foodSnapshot: Joi.forbidden(),
+});
+
+const draftMealSchema = Joi.object({
+    _id: objectIdSchema.optional(),
+    order: Joi.number().integer().min(1).optional(),
+    name: Joi.string().trim().max(120).optional().allow('', null),
+    mealType: Joi.string().valid(...MEAL_TYPES).optional().allow(null),
+    suggestedTime: Joi.string().trim().pattern(/^([01]\d|2[0-3]):[0-5]\d$/).optional().allow('', null),
+    notes: Joi.string().trim().max(500).optional().allow('', null),
+    foodItems: Joi.array().items(draftFoodItemSchema).max(MAX_FOOD_ITEMS_PER_MEAL).optional(),
+});
+
+const draftDaySchema = Joi.object({
+    _id: objectIdSchema.optional(),
+    dayNumber: Joi.number().integer().min(1).max(MAX_NUTRITION_DAYS).optional(),
+    name: Joi.string().trim().max(120).optional().allow('', null),
+    notes: Joi.string().trim().max(500).optional().allow('', null),
+    meals: Joi.array().items(draftMealSchema).max(MAX_MEALS_PER_DAY).optional(),
+});
+
+const draftDaysSchema = Joi.array().items(draftDaySchema).max(MAX_NUTRITION_DAYS).custom((days, helpers) => {
+    const result = validateUniqueDayNumbers(days);
+    if (!result.valid) return helpers.error('nutritionDays.uniqueDayNumbers');
+    return days;
+}).messages({ 'nutritionDays.uniqueDayNumbers': 'Day numbers must be unique within a plan' });
+
+const draftInstructionSchema = Joi.object({
+    _id: objectIdSchema.optional(),
+    id: objectIdSchema.optional(),
+    instruction: Joi.string().trim().max(MAX_INSTRUCTION_LENGTH).optional().allow(''),
+    order: Joi.number().integer().min(1).optional(),
+});
+
+const draftInstructionArray = (maximum, label) => Joi.array().items(draftInstructionSchema).max(maximum)
+    .custom((entries, helpers) => {
+        const result = validateUniqueInstructionOrders(entries);
+        if (!result.valid) return helpers.error('instructions.uniqueOrders');
+        const idResult = validateUniqueInstructionIds(entries);
+        if (!idResult.valid) return helpers.error('instructions.uniqueIds');
+        return entries;
+    })
+    .messages({
+        'instructions.uniqueOrders': `${label} order values must be unique`,
+        'instructions.uniqueIds': `${label} entry IDs must be unique`,
+    });
+
+const draftContentFields = {
+    name: Joi.string().trim().max(120).optional().allow('', null),
+    description: Joi.string().trim().max(2000).optional().allow('', null),
+    icon: Joi.string().trim().max(64).optional().allow('', null),
+    goal: Joi.string().valid(...NUTRITION_GOALS).optional().allow(null),
+    duration: Joi.number().integer().min(1).optional().allow(null),
+    daysCount: Joi.number().integer().min(1).max(MAX_NUTRITION_DAYS).optional().allow(null),
+    scheduleMode: Joi.string().valid(...SCHEDULE_MODES).optional(),
+    macroTargets: draftMacroTargetsSchema.optional().allow(null),
+    nutritionDays: draftDaysSchema.optional(),
+    supplements: draftInstructionArray(MAX_SUPPLEMENTS, 'Supplements').optional(),
+    vitamins: draftInstructionArray(MAX_VITAMINS, 'Vitamins').optional(),
+    isTemplate: Joi.boolean().optional(),
+    notes: Joi.string().trim().max(500).optional().allow('', null),
+};
+
+const forbiddenDraftServerFields = {
+    _id: Joi.forbidden(),
+    ...forbiddenServerFields,
+};
+
+/** Draft-only relaxed create schema; lifecycle metadata and status are server-owned. */
+export const validateCreateNutritionPlanDraft = Joi.object({
+    ...draftContentFields,
+    draftMeta: draftMetaCreateSchema.optional(),
+    status: Joi.string().valid('draft').optional().messages({
+        'any.only': 'Draft status is server-controlled and must be draft',
+    }),
+    ...forbiddenDraftServerFields,
+});
+
+/** Draft-only partial update schema; expected revision is mandatory. */
+export const validateUpdateNutritionPlanDraft = Joi.object({
+    ...draftContentFields,
+    draftMeta: draftMetaUpdateSchema.required().messages({
+        'any.required': 'draftMeta.revision is required to update a Draft',
+    }),
+    status: Joi.string().valid('draft').optional().messages({
+        'any.only': 'Draft status cannot be changed through this endpoint',
+    }),
+    ...forbiddenDraftServerFields,
+}).min(1);
+
+export const validateDeleteNutritionPlanDraft = Joi.object({
+    draftMeta: Joi.object({
+        revision: nonNegativeInteger.required().messages({
+            'any.required': 'Expected draft revision is required',
+            'number.integer': 'Expected draft revision must be a non-negative integer',
+            'number.min': 'Expected draft revision must be a non-negative integer',
+        }),
+        trainerId: Joi.forbidden(),
+        ownership: Joi.forbidden(),
+    }).required(),
+    ...forbiddenDraftServerFields,
+});
+
+export const validateFinalizeNutritionPlanDraft = Joi.object({
+    draftMeta: Joi.object({
+        revision: nonNegativeInteger.required().messages({
+            'any.required': 'Expected draft revision is required',
+            'number.integer': 'Expected draft revision must be a non-negative integer',
+            'number.min': 'Expected draft revision must be a non-negative integer',
+        }),
+    }).required(),
+    startDate: Joi.date().required().messages({ 'any.required': 'Start date is required' }),
+    endDate: Joi.date().greater(Joi.ref('startDate')).optional().allow(null),
+    notes: Joi.string().trim().max(1000).optional().allow('', null),
+    trainerId: Joi.forbidden(),
+    clientId: Joi.forbidden(),
+    planId: Joi.forbidden(),
+    status: Joi.forbidden(),
+});
+
+export const validateNutritionPlanDraftQuery = Joi.object({
+    clientId: objectIdSchema.optional(),
+    page: Joi.number().integer().min(1).default(1),
+    limit: Joi.number().integer().min(1).max(100).default(24),
 });
 
 /**
