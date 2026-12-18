@@ -67,7 +67,10 @@
     "test:client-file-legacy-backfill": "node scripts/test-client-file-legacy-backfill.mjs --target=testing",
     "backfill:client-file-legacy-uploads": "node scripts/backfill-client-file-legacy-uploads.mjs",
     "test:workout-plan-drafts": "node scripts/test-workout-plan-drafts.mjs --target=testing",
-    "test:workout-plan-single-current": "node scripts/test-workout-plan-single-current.mjs --target=testing"
+    "test:workout-plan-single-current": "node scripts/test-workout-plan-single-current.mjs --target=testing",
+    "test:trainer-notifications": "node scripts/test-trainer-notifications.mjs --target=testing",
+    "jobs:notifications": "node scripts/run-notification-jobs.mjs",
+    "ensure:notification-indexes": "node scripts/ensure-notification-indexes.mjs"
   },
   "keywords": [
     "fitness",
@@ -76,6 +79,9 @@
   ],
   "author": "",
   "license": "ISC",
+  "engines": {
+    "node": ">=22"
+  },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1185.0",
     "@aws-sdk/s3-request-presigner": "^3.1185.0",
@@ -84,6 +90,7 @@
     "cors": "^2.8.5",
     "dotenv": "^17.2.3",
     "express": "^5.2.1",
+    "firebase-admin": "^14.7.0",
     "helmet": "^7.2.0",
     "joi": "^17.13.3",
     "jsonwebtoken": "^9.0.3",

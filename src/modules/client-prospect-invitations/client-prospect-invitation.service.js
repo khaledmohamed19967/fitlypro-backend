@@ -507,6 +507,18 @@ const registerFromProspectInvitation = async (rawToken, registrationData) => {
             });
         }
 
+        try {
+            const { enqueueRegistrationSubmitted, processOutboxDrain } = await import(
+                '../notifications/notification.outbox.service.js'
+            );
+            await enqueueRegistrationSubmitted(requestDoc);
+            void processOutboxDrain().catch(() => {
+                console.warn('[notifications] Outbox drain failed');
+            });
+        } catch {
+            console.warn('[notifications] Registration outbox enqueue failed');
+        }
+
         return {
             registrationRequestId: requestDoc._id,
             approvalStatus: requestDoc.approvalStatus,

@@ -23,6 +23,10 @@ import {
     resolveSubscriptionUpdateEligibility,
     SUBSCRIPTION_UPDATE_ERROR_CODES,
 } from './client-subscription-update.helpers.js';
+import {
+    cancelPendingSubscriptionJobs,
+    syncSubscriptionSchedule,
+} from '../notifications/notification.subscription-schedule.service.js';
 
 const ACTIVE_CONFLICT = () =>
     new ApiError(409, 'Client already has an active subscription', [
@@ -73,6 +77,7 @@ const createSubscription = async ({ trainerId, clientId, packageDuration }) => {
         if (isSubscriptionDateExpired(existingActive)) {
             existingActive.status = 'completed';
             await existingActive.save();
+            await cancelPendingSubscriptionJobs({ subscriptionId: existingActive._id });
         } else {
             throw ACTIVE_CONFLICT();
         }
@@ -95,13 +100,14 @@ const createSubscription = async ({ trainerId, clientId, packageDuration }) => {
 
     try {
         await syncUserPackageSnapshotFromSubscription(clientId, created);
+        await syncSubscriptionSchedule(created);
     } catch (err) {
         if (err instanceof ApiError) {
             throw err;
         }
         throw new ApiError(
             500,
-            'Subscription created but failed to synchronize client package fields',
+            'Subscription created but failed to synchronize package or notification schedule',
             [
                 {
                     field: 'clientId',
@@ -341,6 +347,7 @@ const updateSubscription = async ({
             await syncUserPackageSnapshotFromSubscription(clientId, updated, {
                 session,
             });
+            await syncSubscriptionSchedule(updated, { session });
         });
     } catch (error) {
         if (error instanceof ApiError) {
@@ -440,12 +447,14 @@ const cancelSubscription = async ({ trainerId, clientId }) => {
     if (isSubscriptionDateExpired(active)) {
         active.status = 'completed';
         await active.save();
+        await cancelPendingSubscriptionJobs({ subscriptionId: active._id });
         await clearUserPackageSnapshotIfMatchesSubscription(clientId, active);
         return mapClientSubscriptionToPublic(active);
     }
 
     active.status = 'cancelled';
     await active.save();
+    await cancelPendingSubscriptionJobs({ subscriptionId: active._id });
     await clearUserPackageSnapshotIfMatchesSubscription(clientId, active);
 
     return mapClientSubscriptionToPublic(active);

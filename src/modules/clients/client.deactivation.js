@@ -9,6 +9,7 @@ import {
 import ClientInvitation from '../client-invitations/client-invitation.model.js';
 import { CLIENT_INVITATION_STATUS } from '../client-invitations/client-invitation.constants.js';
 import User from '../users/user.model.js';
+import { cancelPendingSubscriptionJobs } from '../notifications/notification.subscription-schedule.service.js';
 
 /**
  * Client deactivation changes Nutrition, Workout, invitation, and client state in
@@ -125,6 +126,7 @@ export const completeClientDeactivation = async (clientId, trainerId, clientIsAc
             );
             if (result.modifiedCount === 0) throw new Error('Failed to persist client deactivation');
         }
+        await cancelPendingSubscriptionJobs({ clientId }, { session });
         return { applied: Boolean(user.isActive) };
     });
 };

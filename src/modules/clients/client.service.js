@@ -16,6 +16,10 @@ import nutritionPlanAssignmentService from '../nutrition-plan-assignments/nutrit
 import clientSubscriptionService from '../client-subscriptions/client-subscription.service.js';
 import ClientSubscription from '../client-subscriptions/client-subscription.model.js';
 import {
+    cancelPendingSubscriptionJobs,
+    syncSubscriptionSchedule,
+} from '../notifications/notification.subscription-schedule.service.js';
+import {
     enrichClientPublicProfileWithInjuryAreas,
     validateHealthOptionIdsForCategory,
 } from '../health-reference/health-reference.helpers.js';
@@ -189,6 +193,7 @@ const applyAllowlistedUserUpdates = (client, patch, allowedKeys) => {
  * @param {import('mongoose').Types.ObjectId|string} trainerId
  */
 const rollbackNewlyCreatedClient = async (clientId, trainerId) => {
+    await cancelPendingSubscriptionJobs({ clientId });
     await ClientSubscription.deleteMany({ clientId, trainerId });
     await NutritionProfile.deleteMany({ clientId });
     await User.findByIdAndDelete(clientId);
@@ -795,6 +800,15 @@ const reactivateClient = async (clientId, trainerId) => {
 
     client.isActive = true;
     await client.save();
+
+    const activeSubscription = await ClientSubscription.findOne({
+        clientId: client._id,
+        trainerId,
+        status: 'active',
+    });
+    if (activeSubscription) {
+        await syncSubscriptionSchedule(activeSubscription);
+    }
 
     await client.populate('trainer', 'firstName lastName email');
     const profile = client.getPublicProfile();
