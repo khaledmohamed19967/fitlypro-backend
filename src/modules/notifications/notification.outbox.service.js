@@ -1,11 +1,15 @@
 import crypto from 'node:crypto';
 import config from '../../config/index.js';
+import mongoose from 'mongoose';
 import User from '../users/user.model.js';
+import ClientSubscription from '../client-subscriptions/client-subscription.model.js';
 import ClientRegistrationRequest from '../client-registration-requests/client-registration-request.model.js';
 import NotificationOutbox from './notification-outbox.model.js';
 import { deliverToRecipient } from './notification.delivery.js';
 import {
     CLIENT_DELIVERY_HOLD_MS,
+    EXHAUSTED_RETRY_AT,
+    EXPIRES_TODAY_DELIVERY_GRACE_MS,
     NOTIFICATION_TYPES,
     OUTBOX_BASE_RETRY_MS,
     OUTBOX_DRAIN_TIME_BUDGET_MS,
@@ -20,6 +24,7 @@ import {
     classifySubscriptionPackage,
     isEffectiveEndInRecentlyExpiredWindow,
     SUBSCRIPTION_PACKAGE_BUCKETS,
+    utcCalendarDayMs,
 } from '../clients/client.subscription-attention.js';
 
 const utcDateString = (now = new Date()) => now.toISOString().slice(0, 10);
@@ -48,10 +53,14 @@ const ensureOutboxIndexes = () => {
     return outboxIndexesReady;
 };
 
-const insertOutbox = async (doc) => {
+const insertOutbox = async (doc, session = null) => {
     await ensureOutboxIndexes();
     try {
-        await NotificationOutbox.create(doc);
+        if (session) {
+            await NotificationOutbox.create([doc], { session });
+        } else {
+            await NotificationOutbox.create(doc);
+        }
         return true;
     } catch (error) {
         if (error?.code === 11000) return false;
@@ -84,30 +93,40 @@ export const enqueueSubscriptionNotification = async ({
     clientId,
     trainerId,
     subscriptionId = null,
+    subscriptionVersion = null,
     type,
     now = new Date(),
+    session = null,
 }) => {
     const utcDate = utcDateString(now);
     if (subscriptionId) {
-        const legacy = await NotificationOutbox.findOne({
+        let legacyQuery = NotificationOutbox.findOne({
             idempotencyKey: subscriptionIdempotencyKey(clientId, type, utcDate),
-        })
-            .select('_id')
-            .lean();
+        }).select('_id');
+        if (session) legacyQuery = legacyQuery.session(session);
+        const legacy = await legacyQuery.lean();
         if (legacy) return false;
     }
     const identity = subscriptionId || clientId;
-    return insertOutbox({
-        idempotencyKey: subscriptionIdempotencyKey(identity, type, utcDate),
-        type,
-        recipientUserId: trainerId,
-        recipientRole: RECIPIENT_ROLES.TRAINER,
-        clientId,
-        subscriptionId,
-        utcDate,
-        status: OUTBOX_STATUSES.PENDING,
-        nextRetryAt: new Date(),
-    });
+    const idempotencyKey = subscriptionIdempotencyKey(identity, type, utcDate);
+    let existingQuery = NotificationOutbox.findOne({ idempotencyKey }).select('_id');
+    if (session) existingQuery = existingQuery.session(session);
+    if (await existingQuery.lean()) return false;
+    return insertOutbox(
+        {
+            idempotencyKey,
+            type,
+            recipientUserId: trainerId,
+            recipientRole: RECIPIENT_ROLES.TRAINER,
+            clientId,
+            subscriptionId,
+            subscriptionVersion,
+            utcDate,
+            status: OUTBOX_STATUSES.PENDING,
+            nextRetryAt: new Date(),
+        },
+        session
+    );
 };
 
 const claimFilter = (now, excludedIds) => {
@@ -179,7 +198,7 @@ export const markRetryOrFailed = (record, owner, reason) => {
             status: OUTBOX_STATUSES.FAILED,
             lastError: safeLastError(reason),
             nextRetryAt: exhausted
-                ? new Date('9999-01-01T00:00:00.000Z')
+                ? new Date(EXHAUSTED_RETRY_AT)
                 : new Date(Date.now() + retryDelayMs(record.attempts)),
             claimOwner: null,
         },
@@ -242,6 +261,99 @@ const trainerSubscriptionMessage = (record, client, classified, now) => {
     return { skip: 'unknown_notification_type' };
 };
 
+const SUBSCRIPTION_KEY_PATTERN =
+    /^subscription:([a-fA-F0-9]{24}):([^:]+):(\d{4}-\d{2}-\d{2})$/;
+
+const classifyAuthoritativeSubscription = (subscription, now) =>
+    classifySubscriptionPackage(
+        {
+            startDate: subscription.startDate,
+            endDate: subscription.endDate,
+        },
+        now
+    );
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const expiresTodayGraceClassification = (subscription, record, now) => {
+    if (record.type !== NOTIFICATION_TYPES.SUBSCRIPTION_EXPIRES_TODAY || !record.utcDate) {
+        return null;
+    }
+    const eventDay = utcCalendarDayMs(`${record.utcDate}T00:00:00.000Z`);
+    const endDay = utcCalendarDayMs(subscription?.endDate);
+    if (eventDay == null || endDay == null || eventDay !== endDay) return null;
+    const graceEndsAt = eventDay + DAY_MS + EXPIRES_TODAY_DELIVERY_GRACE_MS;
+    if (now.getTime() >= graceEndsAt) return 'elapsed';
+    const asOfEventDay = new Date(eventDay + 12 * 60 * 60 * 1000);
+    const classified = classifyAuthoritativeSubscription(subscription, asOfEventDay);
+    if (classified?.bucket !== SUBSCRIPTION_PACKAGE_BUCKETS.EXPIRES_TODAY) return null;
+    return classified;
+};
+
+const subscriptionMatchesRecordType = (subscription, record, now) => {
+    if (!subscription || subscription.packageDuration === 'ongoing' || subscription.endDate == null) {
+        return false;
+    }
+    const classified = classifyAuthoritativeSubscription(subscription, now);
+    if (record.type === NOTIFICATION_TYPES.SUBSCRIPTION_EXPIRING_SOON) {
+        return classified?.bucket === SUBSCRIPTION_PACKAGE_BUCKETS.EXPIRING_SOON;
+    }
+    if (record.type === NOTIFICATION_TYPES.SUBSCRIPTION_EXPIRES_TODAY) {
+        if (classified?.bucket === SUBSCRIPTION_PACKAGE_BUCKETS.EXPIRES_TODAY) return true;
+        const grace = expiresTodayGraceClassification(subscription, record, now);
+        return Boolean(grace && grace !== 'elapsed');
+    }
+    if (record.type === NOTIFICATION_TYPES.SUBSCRIPTION_EXPIRED) {
+        return (
+            classified?.bucket === SUBSCRIPTION_PACKAGE_BUCKETS.EXPIRED &&
+            isEffectiveEndInRecentlyExpiredWindow(classified.effectiveEnd, now)
+        );
+    }
+    return false;
+};
+
+const resolveDeliverySubscription = async (record, now) => {
+    if (record.subscriptionId) {
+        const subscription = await ClientSubscription.findById(record.subscriptionId).lean();
+        return { subscription, legacy: false };
+    }
+
+    const keyMatch = String(record.idempotencyKey || '').match(SUBSCRIPTION_KEY_PATTERN);
+    const keyIdentity = keyMatch?.[1] ?? null;
+    if (keyIdentity && mongoose.isValidObjectId(keyIdentity)) {
+        const keyed = await ClientSubscription.findById(keyIdentity).lean();
+        if (keyed) {
+            return { subscription: keyed, legacy: true };
+        }
+    }
+
+    if (!record.clientId) {
+        return { skip: 'legacy_subscription_unresolved' };
+    }
+
+    const trainerId =
+        resolveRecipientRole(record) === RECIPIENT_ROLES.TRAINER
+            ? record.recipientUserId
+            : null;
+    const candidates = await ClientSubscription.find({
+        clientId: record.clientId,
+        ...(trainerId ? { trainerId } : {}),
+    }).lean();
+
+    if (candidates.length === 1) {
+        return { subscription: candidates[0], legacy: true };
+    }
+
+    const matching = candidates.filter((subscription) =>
+        subscriptionMatchesRecordType(subscription, record, now)
+    );
+    if (matching.length === 1) {
+        return { subscription: matching[0], legacy: true };
+    }
+
+    return { skip: 'legacy_subscription_unresolved' };
+};
+
 const buildMessage = async (record, now) => {
     const recipientRole = resolveRecipientRole(record);
 
@@ -268,11 +380,11 @@ const buildMessage = async (record, now) => {
         _id: record.clientId,
         role: 'client',
     })
-        .select('trainer isActive firstName lastName startDate packageDuration endDate')
+        .select('trainer isActive firstName lastName')
         .lean();
 
     if (!client || client.isActive === false) {
-        return { skip: 'client_ownership_changed' };
+        return { skip: 'client_inactive' };
     }
 
     if (recipientRole === RECIPIENT_ROLES.TRAINER) {
@@ -290,7 +402,39 @@ const buildMessage = async (record, now) => {
         return { hold: 'client_delivery_not_ready' };
     }
 
-    const classified = classifySubscriptionPackage(client, now);
+    const resolved = await resolveDeliverySubscription(record, now);
+    if (resolved.skip) return { skip: resolved.skip };
+    const subscription = resolved.subscription;
+    if (!subscription) return { skip: 'subscription_missing' };
+    if (String(subscription.clientId) !== String(record.clientId)) {
+        return { skip: 'subscription_client_mismatch' };
+    }
+    if (String(subscription.trainerId) !== String(record.recipientUserId)) {
+        return { skip: 'subscription_trainer_mismatch' };
+    }
+    if (String(client.trainer) !== String(subscription.trainerId)) {
+        return { skip: 'client_ownership_changed' };
+    }
+    if (subscription.status !== 'active') {
+        return { skip: 'subscription_not_active' };
+    }
+    if (
+        record.subscriptionVersion != null &&
+        subscription.__v != null &&
+        Number(record.subscriptionVersion) !== Number(subscription.__v)
+    ) {
+        return { skip: 'subscription_version_changed' };
+    }
+
+    let classified = classifyAuthoritativeSubscription(subscription, now);
+    if (
+        record.type === NOTIFICATION_TYPES.SUBSCRIPTION_EXPIRES_TODAY &&
+        classified?.bucket !== SUBSCRIPTION_PACKAGE_BUCKETS.EXPIRES_TODAY
+    ) {
+        const grace = expiresTodayGraceClassification(subscription, record, now);
+        if (grace === 'elapsed') return { skip: 'expires_today_grace_elapsed' };
+        if (grace) classified = grace;
+    }
     return trainerSubscriptionMessage(record, client, classified, now);
 };
 
@@ -309,6 +453,7 @@ export const processOutboxBatch = async ({
     owner = crypto.randomUUID(),
     excludedIds = [],
     deadlineAt = null,
+    beforeDeliver = null,
 } = {}) => {
     const summary = { claimed: 0, sent: 0, skipped: 0, retried: 0, held: 0, lostClaims: 0 };
     const claimedIds = [];
@@ -350,9 +495,29 @@ export const processOutboxBatch = async ({
                 continue;
             }
 
+            if (beforeDeliver) await beforeDeliver(record);
+
+            const confirmed = await buildMessage(record, now);
+            if (confirmed.hold) {
+                await applyCompletion(
+                    await holdClientDelivery(record, owner, confirmed.hold),
+                    summary,
+                    'held'
+                );
+                continue;
+            }
+            if (confirmed.skip) {
+                await applyCompletion(
+                    await markSkipped(record._id, owner, confirmed.skip),
+                    summary,
+                    'skipped'
+                );
+                continue;
+            }
+
             const result = await deliverToRecipient(record.recipientUserId, {
                 type: record.type,
-                ...message,
+                ...confirmed,
             });
 
             if (result.noDevices) {

@@ -14,7 +14,10 @@ import NotificationOutbox from '../src/modules/notifications/notification-outbox
 import ClientProspectInvitation from '../src/modules/client-prospect-invitations/client-prospect-invitation.model.js';
 import { CLIENT_PROSPECT_INVITATION_STATUS } from '../src/modules/client-prospect-invitations/client-prospect-invitation.constants.js';
 import clientProspectInvitationService from '../src/modules/client-prospect-invitations/client-prospect-invitation.service.js';
-import clientRegistrationRequestService from '../src/modules/client-registration-requests/client-registration-request.service.js';
+import clientRegistrationRequestService, {
+    rollbackNewClient,
+} from '../src/modules/client-registration-requests/client-registration-request.service.js';
+import clientService from '../src/modules/clients/client.service.js';
 import { hashInvitationToken } from '../src/modules/client-invitations/client-invitation.helpers.js';
 import {
     setFirebaseMessagingForTests,
@@ -60,11 +63,29 @@ import NotificationScheduledSubscription from '../src/modules/notifications/noti
 import {
     buildDesiredSubscriptionJobs,
     cancelPendingSubscriptionJobs,
+    inspectSubscriptionSchedule,
+    reconcileSubscriptionSchedule,
     repairSubscriptionSchedules,
     syncSubscriptionSchedule,
 } from '../src/modules/notifications/notification.subscription-schedule.service.js';
 import { processDueScheduledNotifications } from '../src/modules/notifications/notification.subscription-due.service.js';
-import { SCHEDULED_JOB_STATUSES } from '../src/modules/notifications/notification.constants.js';
+import {
+    EXHAUSTED_RETRY_AT,
+    EXPIRES_TODAY_DELIVERY_GRACE_MS,
+    SCHEDULED_JOB_MAX_ATTEMPTS,
+    SCHEDULED_JOB_STATUSES,
+    SCHEDULER_LOCK_KEY,
+    SUBSCRIPTION_SCHEDULE_JOB_REPAIR_CURSOR_KEY,
+    SUBSCRIPTION_SCHEDULE_REPAIR_CURSOR_KEY,
+    EXTERNAL_SCHEDULER_TIMEOUT_MS,
+    SAFE_WORKER_BUDGET_MS,
+    TARGET_SCHEDULER_INTERVAL_MS,
+} from '../src/modules/notifications/notification.constants.js';
+import {
+    retryExhaustedScheduledJob,
+    summarizeNotificationOperations,
+} from '../src/modules/notifications/notification.ops.js';
+import { utcCalendarDayMs } from '../src/modules/clients/client.subscription-attention.js';
 
 const TESTING_HOST = 'fitlyflow-testing.skptcvb.mongodb.net';
 const suffix = crypto.randomUUID().replaceAll('-', '').slice(0, 12);
@@ -382,6 +403,10 @@ async function main() {
         const client = createdClients.soon1;
         client.endDate = utcDate(20);
         await client.save();
+        await ClientSubscription.updateOne(
+            { _id: client.subscriptionId },
+            { $set: { endDate: utcDate(20) }, $inc: { __v: 1 } }
+        );
         sends.length = 0;
         await DeviceToken.deleteMany({});
         await request('POST', '/notifications/devices', {
@@ -735,6 +760,10 @@ async function main() {
         });
         changed.endDate = utcDate(20);
         await changed.save();
+        await ClientSubscription.updateOne(
+            { _id: changed.subscriptionId },
+            { $set: { endDate: utcDate(20) }, $inc: { __v: 1 } }
+        );
         sendImpl = async () => ({ messageId: 'mock' });
         sends.length = 0;
         await processOutboxDrain({ now, batchSize: 10, timeBudgetMs: 5000 });
@@ -1147,9 +1176,9 @@ async function main() {
             },
         });
         assert.equal(Date.now() - started < 2000, true);
-        assert.equal(allocateStageBudgets(40000).drainReserveMs > 0, true);
-        assert.equal(allocateStageBudgets(40000).scanReserveMs > 0, true);
-        assert.equal(allocateStageBudgets(40000).recoveryMaxMs < 40000, true);
+        assert.equal(allocateStageBudgets(20000).drainReserveMs > 0, true);
+        assert.equal(allocateStageBudgets(20000).scanReserveMs > 0, true);
+        assert.equal(allocateStageBudgets(20000).recoveryMaxMs < 20000, true);
     });
 
     await check('unused stage time can be reused by later stages', async () => {
@@ -1811,25 +1840,781 @@ async function main() {
         assert.equal(pending > 0, true);
     });
 
+    const resetRepairCursors = () =>
+        NotificationRecoveryCursor.deleteMany({
+            key: {
+                $in: [
+                    SUBSCRIPTION_SCHEDULE_REPAIR_CURSOR_KEY,
+                    SUBSCRIPTION_SCHEDULE_JOB_REPAIR_CURSOR_KEY,
+                ],
+            },
+        });
+
+    const seedRepairCursor = async (key, lastRequestId = null) => {
+        await NotificationRecoveryCursor.updateOne(
+            { key },
+            { $set: { lastRequestId, owner: null, lockedUntil: new Date(0) } },
+            { upsert: true }
+        );
+    };
+
+    const activeSubscriptionBefore = (subscriptionId) =>
+        ClientSubscription.findOne({ status: 'active', _id: { $lt: subscriptionId } })
+            .sort({ _id: -1 })
+            .select('_id')
+            .lean();
+
+    const sealRepairJobPassCursor = async () => {
+        const latestJob = await NotificationScheduledSubscription.findOne({
+            status: {
+                $in: [SCHEDULED_JOB_STATUSES.PENDING, SCHEDULED_JOB_STATUSES.FAILED],
+            },
+        })
+            .sort({ _id: -1 })
+            .select('_id')
+            .lean();
+        if (latestJob) {
+            await seedRepairCursor(SUBSCRIPTION_SCHEDULE_JOB_REPAIR_CURSOR_KEY, latestJob._id);
+        }
+    };
+
+    const sealRepairSubscriptionPassCursor = async () => {
+        const latestSub = await ClientSubscription.findOne({ status: 'active' })
+            .sort({ _id: -1 })
+            .select('_id')
+            .lean();
+        if (latestSub) {
+            await seedRepairCursor(SUBSCRIPTION_SCHEDULE_REPAIR_CURSOR_KEY, latestSub._id);
+        }
+    };
+
     await check('repair restores a missing schedule without duplicating jobs', async () => {
         const client = await makeClient('repairmiss', 4);
         await NotificationScheduledSubscription.deleteMany({ subscriptionId: client.subscriptionId });
-        await NotificationRecoveryCursor.deleteMany({
-            key: { $in: ['subscription-schedule-repair', 'subscription-schedule-job-repair'] },
-        });
-        const first = await repairSubscriptionSchedules({ batchSize: 50, maxBatches: 20 });
+        await resetRepairCursors();
+        const previous = await activeSubscriptionBefore(client.subscriptionId);
+        if (previous) {
+            await seedRepairCursor(SUBSCRIPTION_SCHEDULE_REPAIR_CURSOR_KEY, previous._id);
+        }
+        await sealRepairJobPassCursor();
+        const first = await repairSubscriptionSchedules({ batchSize: 5, maxBatches: 4 });
         assert.equal(first.repaired >= 1, true);
         const count = await NotificationScheduledSubscription.countDocuments({
             subscriptionId: client.subscriptionId,
         });
         assert.equal(count > 0, true);
-        await repairSubscriptionSchedules({ batchSize: 50, maxBatches: 20 });
+        await sealRepairSubscriptionPassCursor();
+        await sealRepairJobPassCursor();
+        await repairSubscriptionSchedules({ batchSize: 5, maxBatches: 4 });
         assert.equal(
             await NotificationScheduledSubscription.countDocuments({
                 subscriptionId: client.subscriptionId,
             }),
             count
         );
+    });
+
+    await check('repair indexes are declared for pagination and lease ownership', async () => {
+        const result = await ensureNotificationIndexes(mongoose.connection.db, { execute: true });
+        for (const name of [
+            'client_subscription_status_id',
+            'notification_scheduled_subscription_status_id',
+            'notification_recovery_cursor_lease',
+            'notification_scheduled_subscription_due',
+            'notification_scheduled_subscription_stale',
+        ]) {
+            assert.equal(
+                result.indexes.some(
+                    (entry) => entry.name === name && ['created', 'already-existing'].includes(entry.state)
+                ),
+                true,
+                name
+            );
+        }
+    });
+
+    await check('large multi-batch repair resumes from the stored cursor', async () => {
+        await resetRepairCursors();
+        const clients = [];
+        for (let index = 0; index < 3; index += 1) {
+            const client = await makeClient(`repairbatch${index}`, 5);
+            await NotificationScheduledSubscription.deleteMany({ subscriptionId: client.subscriptionId });
+            clients.push(client);
+        }
+        const previous = await activeSubscriptionBefore(clients[0].subscriptionId);
+        if (previous) {
+            await seedRepairCursor(SUBSCRIPTION_SCHEDULE_REPAIR_CURSOR_KEY, previous._id);
+        }
+        await sealRepairJobPassCursor();
+        const paused = await repairSubscriptionSchedules({ batchSize: 1, maxBatches: 2 });
+        assert.equal(paused.acquired, true);
+        assert.equal(paused.batches >= 2, true);
+        assert.equal(paused.completedPass, false);
+        const cursor = await NotificationRecoveryCursor.findOne({
+            key: SUBSCRIPTION_SCHEDULE_REPAIR_CURSOR_KEY,
+        });
+        assert.ok(cursor?.lastRequestId);
+        const resumed = await repairSubscriptionSchedules({ batchSize: 1, maxBatches: 12 });
+        assert.equal(resumed.completedPass, true);
+        for (const client of clients) {
+            assert.equal(
+                await NotificationScheduledSubscription.countDocuments({
+                    subscriptionId: client.subscriptionId,
+                    status: SCHEDULED_JOB_STATUSES.PENDING,
+                }) > 0,
+                true
+            );
+        }
+    });
+
+    await check('expired repair lease can be recovered by a later worker', async () => {
+        await sealRepairJobPassCursor();
+        await NotificationRecoveryCursor.updateOne(
+            { key: SUBSCRIPTION_SCHEDULE_REPAIR_CURSOR_KEY },
+            {
+                $set: {
+                    owner: 'expired-repair-owner',
+                    lockedUntil: new Date(0),
+                    lastRequestId: null,
+                },
+            },
+            { upsert: true }
+        );
+        const summary = await repairSubscriptionSchedules({ batchSize: 5, maxBatches: 1 });
+        assert.equal(summary.acquired, true);
+        const cursor = await NotificationRecoveryCursor.findOne({
+            key: SUBSCRIPTION_SCHEDULE_REPAIR_CURSOR_KEY,
+        });
+        assert.notEqual(cursor.owner, 'expired-repair-owner');
+    });
+
+    await check('concurrent repair invocations keep one lease owner', async () => {
+        await resetRepairCursors();
+        const client = await makeClient('repairlock', 4);
+        await NotificationScheduledSubscription.deleteMany({ subscriptionId: client.subscriptionId });
+        const previous = await ClientSubscription.findOne({
+            status: 'active',
+            _id: { $lt: client.subscriptionId },
+        })
+            .sort({ _id: -1 })
+            .select('_id')
+            .lean();
+        if (previous) {
+            await seedRepairCursor(SUBSCRIPTION_SCHEDULE_REPAIR_CURSOR_KEY, previous._id);
+        }
+        await sealRepairJobPassCursor();
+        let releaseHold;
+        const hold = new Promise((resolve) => {
+            releaseHold = resolve;
+        });
+        let enteredHold;
+        const entered = new Promise((resolve) => {
+            enteredHold = resolve;
+        });
+        const firstRun = repairSubscriptionSchedules({
+            batchSize: 1,
+            maxBatches: 1,
+            owner: 'repair-owner-a',
+            beforeWrite: async (latest) => {
+                if (String(latest._id) !== String(client.subscriptionId)) return;
+                enteredHold();
+                await hold;
+            },
+        });
+        await entered;
+        const second = await repairSubscriptionSchedules({
+            batchSize: 1,
+            maxBatches: 1,
+            owner: 'repair-owner-b',
+        });
+        assert.equal(second.acquired, false);
+        releaseHold();
+        const first = await firstRun;
+        assert.equal(first.acquired, true);
+    });
+
+    await check('repair crash before cursor save leaves the cursor before the failed subscription', async () => {
+        await resetRepairCursors();
+        const client = await makeClient('repaircrash', 4);
+        await NotificationScheduledSubscription.deleteMany({ subscriptionId: client.subscriptionId });
+        const previous = await ClientSubscription.findOne({
+            status: 'active',
+            _id: { $lt: client.subscriptionId },
+        })
+            .sort({ _id: -1 })
+            .select('_id')
+            .lean();
+        if (previous) {
+            await seedRepairCursor(SUBSCRIPTION_SCHEDULE_REPAIR_CURSOR_KEY, previous._id);
+        }
+        await sealRepairJobPassCursor();
+        await assert.rejects(() =>
+            repairSubscriptionSchedules({
+                batchSize: 1,
+                maxBatches: 1,
+                beforeWrite: async (latest) => {
+                    if (String(latest._id) === String(client.subscriptionId)) {
+                        throw new Error('repair crash');
+                    }
+                },
+            })
+        );
+        const cursor = await NotificationRecoveryCursor.findOne({
+            key: SUBSCRIPTION_SCHEDULE_REPAIR_CURSOR_KEY,
+        });
+        assert.notEqual(String(cursor?.lastRequestId || ''), String(client.subscriptionId));
+        await sealRepairJobPassCursor();
+        const retried = await repairSubscriptionSchedules({ batchSize: 1, maxBatches: 8 });
+        assert.equal(retried.repaired >= 1, true);
+        assert.equal(
+            await NotificationScheduledSubscription.countDocuments({
+                subscriptionId: client.subscriptionId,
+                status: SCHEDULED_JOB_STATUSES.PENDING,
+            }) > 0,
+            true
+        );
+    });
+
+    await check('concurrent duration update is not overwritten by a stale repair snapshot', async () => {
+        await resetRepairCursors();
+        const client = await makeClient('repairrace', 4);
+        await NotificationScheduledSubscription.deleteMany({ subscriptionId: client.subscriptionId });
+        const previous = await activeSubscriptionBefore(client.subscriptionId);
+        if (previous) {
+            await seedRepairCursor(SUBSCRIPTION_SCHEDULE_REPAIR_CURSOR_KEY, previous._id);
+        }
+        await sealRepairJobPassCursor();
+        let updated = false;
+        await repairSubscriptionSchedules({
+            batchSize: 1,
+            maxBatches: 8,
+            beforeWrite: async (latest) => {
+                if (updated || String(latest._id) !== String(client.subscriptionId)) return;
+                updated = true;
+                await ClientSubscription.updateOne(
+                    { _id: latest._id },
+                    {
+                        $set: {
+                            packageDuration: '3_months',
+                            endDate: utcDate(20),
+                        },
+                        $inc: { __v: 1 },
+                    }
+                );
+            },
+        });
+        assert.equal(updated, true);
+        const subscription = await ClientSubscription.findById(client.subscriptionId);
+        const desired = buildDesiredSubscriptionJobs(subscription);
+        const pending = await NotificationScheduledSubscription.find({
+            subscriptionId: client.subscriptionId,
+            status: SCHEDULED_JOB_STATUSES.PENDING,
+        });
+        assert.equal(pending.length, desired.length);
+        assert.equal(
+            pending.every(
+                (job) =>
+                    new Date(job.expectedEndDate).toISOString().slice(0, 10) ===
+                    new Date(subscription.endDate).toISOString().slice(0, 10)
+            ),
+            true
+        );
+    });
+
+    await check('orphaned scheduled jobs are cancelled by repair', async () => {
+        await resetRepairCursors();
+        const orphanId = new mongoose.Types.ObjectId();
+        const orphan = await NotificationScheduledSubscription.create({
+            idempotencyKey: `scheduled-subscription:${orphanId}:subscription_expires_today:2099-01-01`,
+            subscriptionId: orphanId,
+            clientId: trainer._id,
+            trainerId: trainer._id,
+            type: 'subscription_expires_today',
+            scheduledAt: utcDate(1),
+            scheduledUtcDate: '2099-01-01',
+            expectedEndDate: utcDate(1),
+            status: SCHEDULED_JOB_STATUSES.PENDING,
+            attempts: 0,
+            nextRetryAt: utcDate(1),
+        });
+        const latestSubscription = await ClientSubscription.findOne().sort({ _id: -1 }).select('_id');
+        const previousJob = await NotificationScheduledSubscription.findOne({ _id: { $lt: orphan._id } })
+            .sort({ _id: -1 })
+            .select('_id');
+        await seedRepairCursor(SUBSCRIPTION_SCHEDULE_REPAIR_CURSOR_KEY, latestSubscription._id);
+        if (previousJob) {
+            await seedRepairCursor(SUBSCRIPTION_SCHEDULE_JOB_REPAIR_CURSOR_KEY, previousJob._id);
+        }
+        await repairSubscriptionSchedules({ batchSize: 1, maxBatches: 2 });
+        const stored = await NotificationScheduledSubscription.findById(orphan._id);
+        assert.equal(stored.status, SCHEDULED_JOB_STATUSES.CANCELLED);
+    });
+
+    await check('single subscription inspect is dry and repair is idempotent', async () => {
+        const client = await makeClient('repairone', 6);
+        await NotificationScheduledSubscription.deleteMany({ subscriptionId: client.subscriptionId });
+        const before = await inspectSubscriptionSchedule(client.subscriptionId);
+        assert.equal(before.needsRepair, true);
+        assert.equal(before.jobs.length, 0);
+        assert.equal(
+            await NotificationScheduledSubscription.countDocuments({
+                subscriptionId: client.subscriptionId,
+            }),
+            0
+        );
+        const repaired = await reconcileSubscriptionSchedule(client.subscriptionId);
+        assert.equal(repaired.repaired, true);
+        const after = await inspectSubscriptionSchedule(client.subscriptionId);
+        assert.equal(after.needsRepair, false);
+        assert.equal(after.jobs.length, after.expected.length);
+        const again = await reconcileSubscriptionSchedule(client.subscriptionId);
+        assert.equal(again.repaired, false);
+        assert.equal(
+            await NotificationScheduledSubscription.countDocuments({
+                subscriptionId: client.subscriptionId,
+            }),
+            after.jobs.length
+        );
+    });
+
+    const isolateDueJobs = () =>
+        NotificationScheduledSubscription.updateMany(
+            {
+                status: {
+                    $in: [
+                        SCHEDULED_JOB_STATUSES.PENDING,
+                        SCHEDULED_JOB_STATUSES.FAILED,
+                        SCHEDULED_JOB_STATUSES.PROCESSING,
+                    ],
+                },
+            },
+            { $set: { status: SCHEDULED_JOB_STATUSES.CANCELLED, claimOwner: null } }
+        );
+
+    const executableJobCount = (subscriptionId) =>
+        NotificationScheduledSubscription.countDocuments({
+            subscriptionId,
+            status: {
+                $in: [
+                    SCHEDULED_JOB_STATUSES.PENDING,
+                    SCHEDULED_JOB_STATUSES.FAILED,
+                    SCHEDULED_JOB_STATUSES.PROCESSING,
+                ],
+            },
+        });
+
+    await check('two concurrent subscription creates keep one active schedule', async () => {
+        const client = await User.create({
+            firstName: 'Race',
+            lastName: 'Create',
+            email: `notify-racecreate-${suffix}@test.com`,
+            password,
+            role: 'client',
+            trainer: trainer._id,
+            isActive: true,
+        });
+        const results = await Promise.allSettled([
+            clientSubscriptionService.createSubscription({
+                trainerId: String(trainer._id),
+                clientId: String(client._id),
+                packageDuration: '1_month',
+            }),
+            clientSubscriptionService.createSubscription({
+                trainerId: String(trainer._id),
+                clientId: String(client._id),
+                packageDuration: '1_month',
+            }),
+        ]);
+        const fulfilled = results.filter((entry) => entry.status === 'fulfilled');
+        const rejected = results.filter((entry) => entry.status === 'rejected');
+        assert.equal(fulfilled.length, 1);
+        assert.equal(rejected.length, 1);
+        assert.equal(rejected[0].reason?.statusCode, 409);
+        const active = await ClientSubscription.find({ clientId: client._id, status: 'active' });
+        assert.equal(active.length, 1);
+        const desired = buildDesiredSubscriptionJobs(active[0]);
+        assert.equal(
+            await NotificationScheduledSubscription.countDocuments({ subscriptionId: active[0]._id }),
+            desired.length
+        );
+    });
+
+    await check('create versus cancel leaves no executable jobs for a cancelled subscription', async () => {
+        const client = await User.create({
+            firstName: 'Race',
+            lastName: 'Cancel',
+            email: `notify-racecancel-${suffix}@test.com`,
+            password,
+            role: 'client',
+            trainer: trainer._id,
+            isActive: true,
+        });
+        await clientSubscriptionService.createSubscription({
+            trainerId: String(trainer._id),
+            clientId: String(client._id),
+            packageDuration: '1_month',
+        });
+        await Promise.allSettled([
+            clientSubscriptionService.cancelSubscription({
+                trainerId: String(trainer._id),
+                clientId: String(client._id),
+            }),
+            clientSubscriptionService.createSubscription({
+                trainerId: String(trainer._id),
+                clientId: String(client._id),
+                packageDuration: '3_months',
+            }),
+        ]);
+        const active = await ClientSubscription.findOne({ clientId: client._id, status: 'active' });
+        const cancelled = await ClientSubscription.find({
+            clientId: client._id,
+            status: { $in: ['cancelled', 'completed'] },
+        });
+        for (const row of cancelled) {
+            assert.equal(await executableJobCount(row._id), 0);
+        }
+        if (active) {
+            const desired = buildDesiredSubscriptionJobs(active);
+            assert.equal(await executableJobCount(active._id), desired.length);
+        }
+    });
+
+    await check('duration update during due-job claim does not enqueue the obsolete notification', async () => {
+        await isolateDueJobs();
+        const client = await User.create({
+            firstName: 'Up',
+            lastName: 'Claim',
+            email: `notify-upclaim-${suffix}@test.com`,
+            password,
+            role: 'client',
+            trainer: trainer._id,
+            isActive: true,
+            startDate: utcDate(-2),
+            endDate: utcDate(0),
+        });
+        const subscription = await ClientSubscription.create({
+            trainerId: trainer._id,
+            clientId: client._id,
+            packageDuration: '1_month',
+            startDate: utcDate(-2),
+            endDate: utcDate(0),
+            status: 'active',
+        });
+        client.subscriptionId = subscription._id;
+        await syncSubscriptionSchedule(subscription);
+        await NotificationOutbox.deleteMany({ clientId: client._id });
+        await processDueScheduledNotifications({
+            now,
+            maxJobs: 1,
+            beforeEnqueue: async () => {
+                await clientSubscriptionService.updateSubscription({
+                    trainerId: String(trainer._id),
+                    clientId: String(client._id),
+                    packageDuration: '3_months',
+                });
+            },
+        });
+        assert.equal(
+            await NotificationOutbox.countDocuments({
+                clientId: client._id,
+                type: 'subscription_expires_today',
+            }),
+            0
+        );
+        const updated = await ClientSubscription.findById(client.subscriptionId);
+        const desired = buildDesiredSubscriptionJobs(updated);
+        assert.equal(await executableJobCount(client.subscriptionId), desired.length);
+    });
+
+    await check('cancel after claim but before enqueue does not create an outbox row', async () => {
+        await isolateDueJobs();
+        const client = await makeClient('cancelclaim', 0);
+        await NotificationOutbox.deleteMany({ clientId: client._id });
+        await processDueScheduledNotifications({
+            now,
+            maxJobs: 1,
+            beforeEnqueue: async () => {
+                await clientSubscriptionService.cancelSubscription({
+                    trainerId: String(trainer._id),
+                    clientId: String(client._id),
+                });
+            },
+        });
+        assert.equal(await NotificationOutbox.countDocuments({ clientId: client._id }), 0);
+        assert.equal(await executableJobCount(client.subscriptionId), 0);
+        const completed = await NotificationScheduledSubscription.countDocuments({
+            subscriptionId: client.subscriptionId,
+            status: SCHEDULED_JOB_STATUSES.COMPLETED,
+        });
+        assert.equal(completed, 0);
+    });
+
+    await check('deactivation after claim but before enqueue does not create an outbox row', async () => {
+        await isolateDueJobs();
+        const client = await makeClient('deactclaim', 0);
+        await NotificationOutbox.deleteMany({ clientId: client._id });
+        await processDueScheduledNotifications({
+            now,
+            maxJobs: 1,
+            beforeEnqueue: async () => {
+                await clientService.deleteClient(String(client._id), String(trainer._id));
+            },
+        });
+        assert.equal(await NotificationOutbox.countDocuments({ clientId: client._id }), 0);
+        assert.equal(await executableJobCount(client.subscriptionId), 0);
+    });
+
+    await check('failed reactivation schedule sync rolls back client activation', async () => {
+        const client = await makeClient('reactfail', 4);
+        await clientService.deleteClient(String(client._id), String(trainer._id));
+        assert.equal(await executableJobCount(client.subscriptionId), 0);
+        const original = NotificationScheduledSubscription.updateOne.bind(
+            NotificationScheduledSubscription
+        );
+        NotificationScheduledSubscription.updateOne = async () => {
+            throw new Error('schedule sync failed');
+        };
+        try {
+            await assert.rejects(() =>
+                clientService.reactivateClient(String(client._id), String(trainer._id))
+            );
+        } finally {
+            NotificationScheduledSubscription.updateOne = original;
+        }
+        const stored = await User.findById(client._id);
+        assert.equal(stored.isActive, false);
+        assert.equal(await executableJobCount(client.subscriptionId), 0);
+        await clientService.reactivateClient(String(client._id), String(trainer._id));
+        const restored = await User.findById(client._id);
+        assert.equal(restored.isActive, true);
+        const subscription = await ClientSubscription.findById(client.subscriptionId);
+        const desired = buildDesiredSubscriptionJobs(subscription);
+        assert.equal(await executableJobCount(client.subscriptionId), desired.length);
+    });
+
+    await check('registration rollback cancels executable jobs and keeps completed history', async () => {
+        const created = await registerPending('rollpkg');
+        await ClientRegistrationRequest.updateOne(
+            { _id: created.registrationRequestId },
+            { $set: { packageDuration: '1_month' } }
+        );
+        await clientRegistrationRequestService.approve(
+            String(created.registrationRequestId),
+            String(trainer._id)
+        );
+        const user = await User.findOne({ registrationRequestId: created.registrationRequestId });
+        const subscription = await ClientSubscription.findOne({ clientId: user._id, status: 'active' });
+        const completed = await NotificationScheduledSubscription.findOne({
+            subscriptionId: subscription._id,
+        }).sort({ scheduledAt: 1 });
+        completed.status = SCHEDULED_JOB_STATUSES.COMPLETED;
+        await completed.save();
+        const outbox = await NotificationOutbox.create({
+            idempotencyKey: `rollback-history:${subscription._id}`,
+            type: 'subscription_expires_today',
+            recipientUserId: trainer._id,
+            recipientRole: 'trainer',
+            clientId: user._id,
+            subscriptionId: subscription._id,
+            utcDate: now.toISOString().slice(0, 10),
+            status: OUTBOX_STATUSES.SENT,
+            nextRetryAt: new Date(),
+        });
+        await rollbackNewClient(created.registrationRequestId, user._id);
+        assert.equal(await User.findById(user._id), null);
+        assert.equal(await ClientSubscription.findById(subscription._id), null);
+        assert.equal(await executableJobCount(subscription._id), 0);
+        assert.equal(
+            (await NotificationScheduledSubscription.findById(completed._id)).status,
+            SCHEDULED_JOB_STATUSES.COMPLETED
+        );
+        assert.equal((await NotificationOutbox.findById(outbox._id)).status, OUTBOX_STATUSES.SENT);
+    });
+
+    await check('partial registration approval failure rolls back scheduled jobs', async () => {
+        const created = await registerPending('rollpartial');
+        await ClientRegistrationRequest.updateOne(
+            { _id: created.registrationRequestId },
+            { $set: { packageDuration: '1_month' } }
+        );
+        const original = clientSubscriptionService.createSubscription.bind(clientSubscriptionService);
+        let createdClientId = null;
+        clientSubscriptionService.createSubscription = async (args) => {
+            createdClientId = args.clientId;
+            await original(args);
+            throw new Error('partial approval failure');
+        };
+        try {
+            await assert.rejects(() =>
+                clientRegistrationRequestService.approve(
+                    String(created.registrationRequestId),
+                    String(trainer._id)
+                )
+            );
+        } finally {
+            clientSubscriptionService.createSubscription = original;
+        }
+        assert.equal(
+            await User.findOne({ registrationRequestId: created.registrationRequestId }),
+            null
+        );
+        assert.equal(await ClientSubscription.countDocuments({ clientId: createdClientId }), 0);
+        assert.equal(
+            await NotificationScheduledSubscription.countDocuments({
+                clientId: createdClientId,
+                status: {
+                    $in: [
+                        SCHEDULED_JOB_STATUSES.PENDING,
+                        SCHEDULED_JOB_STATUSES.FAILED,
+                        SCHEDULED_JOB_STATUSES.PROCESSING,
+                    ],
+                },
+            }),
+            0
+        );
+        const request = await ClientRegistrationRequest.findById(created.registrationRequestId);
+        assert.equal(request.approvalStatus, CLIENT_REGISTRATION_REQUEST_STATUS.PENDING);
+    });
+
+    await check('worker crash between validation and enqueue leaves a reclaimable processing job', async () => {
+        await isolateDueJobs();
+        const client = await makeClient('duecrashfence', 0);
+        await NotificationOutbox.deleteMany({ clientId: client._id });
+        await assert.rejects(() =>
+            processDueScheduledNotifications({
+                now,
+                maxJobs: 1,
+                beforeEnqueue: async () => {
+                    throw new Error('worker crash');
+                },
+            })
+        );
+        const crashed = await NotificationScheduledSubscription.findOne({
+            subscriptionId: client.subscriptionId,
+            scheduledUtcDate: now.toISOString().slice(0, 10),
+        });
+        assert.equal(crashed.status, SCHEDULED_JOB_STATUSES.PROCESSING);
+        assert.equal(await NotificationOutbox.countDocuments({ clientId: client._id }), 0);
+        crashed.claimedAt = new Date(now.getTime() - 6 * 60 * 1000);
+        await crashed.save();
+        await processDueScheduledNotifications({ now, maxJobs: 5 });
+        const recovered = await NotificationScheduledSubscription.findById(crashed._id);
+        assert.equal(recovered.status, SCHEDULED_JOB_STATUSES.COMPLETED);
+        assert.equal(
+            await NotificationOutbox.countDocuments({
+                clientId: client._id,
+                utcDate: now.toISOString().slice(0, 10),
+            }),
+            1
+        );
+    });
+
+    await check('fresh processing lease is not reclaimed before expiry', async () => {
+        await isolateDueJobs();
+        const client = await makeClient('dulease', 0);
+        await NotificationOutbox.deleteMany({ clientId: client._id });
+        await NotificationScheduledSubscription.updateOne(
+            {
+                subscriptionId: client.subscriptionId,
+                scheduledUtcDate: now.toISOString().slice(0, 10),
+            },
+            {
+                $set: {
+                    status: SCHEDULED_JOB_STATUSES.PROCESSING,
+                    claimedAt: now,
+                    claimOwner: 'live-owner',
+                },
+            }
+        );
+        await processDueScheduledNotifications({ now, maxJobs: 5 });
+        const held = await NotificationScheduledSubscription.findOne({
+            subscriptionId: client.subscriptionId,
+            scheduledUtcDate: now.toISOString().slice(0, 10),
+        });
+        assert.equal(held.status, SCHEDULED_JOB_STATUSES.PROCESSING);
+        assert.equal(held.claimOwner, 'live-owner');
+        held.claimedAt = new Date(now.getTime() - 6 * 60 * 1000);
+        await held.save();
+        await processDueScheduledNotifications({ now, maxJobs: 5 });
+        const reclaimed = await NotificationScheduledSubscription.findById(held._id);
+        assert.equal(reclaimed.status, SCHEDULED_JOB_STATUSES.COMPLETED);
+    });
+
+    await check('retry after missing schedule restores jobs without duplicating them', async () => {
+        const client = await User.create({
+            firstName: 'Retry',
+            lastName: 'Schedule',
+            email: `notify-retrysched-${suffix}@test.com`,
+            password,
+            role: 'client',
+            trainer: trainer._id,
+            isActive: true,
+        });
+        const created = await clientSubscriptionService.createSubscription({
+            trainerId: String(trainer._id),
+            clientId: String(client._id),
+            packageDuration: '1_month',
+        });
+        const subscriptionId = created.id || created._id;
+        await NotificationScheduledSubscription.deleteMany({ subscriptionId });
+        await assert.rejects(
+            () =>
+                clientSubscriptionService.createSubscription({
+                    trainerId: String(trainer._id),
+                    clientId: String(client._id),
+                    packageDuration: '1_month',
+                }),
+            (error) => error?.statusCode === 409
+        );
+        const repaired = await reconcileSubscriptionSchedule(subscriptionId);
+        assert.equal(repaired.repaired, true);
+        const count = await NotificationScheduledSubscription.countDocuments({ subscriptionId });
+        const again = await reconcileSubscriptionSchedule(subscriptionId);
+        assert.equal(again.repaired, false);
+        assert.equal(
+            await NotificationScheduledSubscription.countDocuments({ subscriptionId }),
+            count
+        );
+    });
+
+    await check('repeated cancellation is rejected and keeps completed history', async () => {
+        const client = await User.create({
+            firstName: 'Idem',
+            lastName: 'Cancel',
+            email: `notify-idemcancel-${suffix}@test.com`,
+            password,
+            role: 'client',
+            trainer: trainer._id,
+            isActive: true,
+        });
+        const created = await clientSubscriptionService.createSubscription({
+            trainerId: String(trainer._id),
+            clientId: String(client._id),
+            packageDuration: '1_month',
+        });
+        const subscriptionId = created.id || created._id;
+        const first = await NotificationScheduledSubscription.findOne({ subscriptionId }).sort({
+            scheduledAt: 1,
+        });
+        first.status = SCHEDULED_JOB_STATUSES.COMPLETED;
+        await first.save();
+        await clientSubscriptionService.cancelSubscription({
+            trainerId: String(trainer._id),
+            clientId: String(client._id),
+        });
+        await assert.rejects(
+            () =>
+                clientSubscriptionService.cancelSubscription({
+                    trainerId: String(trainer._id),
+                    clientId: String(client._id),
+                }),
+            (error) => error?.statusCode === 404
+        );
+        assert.equal(
+            (await NotificationScheduledSubscription.findById(first._id)).status,
+            SCHEDULED_JOB_STATUSES.COMPLETED
+        );
+        assert.equal(await executableJobCount(subscriptionId), 0);
     });
 
     await check('normal due processing does not query the client roster', async () => {
@@ -2006,6 +2791,914 @@ async function main() {
         await processOutboxBatch({ now, limit: 1 });
         assert.equal((await NotificationOutbox.findById(partialRow._id)).status, OUTBOX_STATUSES.SENT);
         sendImpl = async () => ({ messageId: 'mock' });
+    });
+
+    const isolateOutbox = () =>
+        NotificationOutbox.updateMany(
+            { status: { $in: [OUTBOX_STATUSES.PENDING, OUTBOX_STATUSES.FAILED, OUTBOX_STATUSES.PROCESSING] } },
+            { $set: { status: OUTBOX_STATUSES.SKIPPED } }
+        );
+
+    const registerTrainerDevice = async (label) => {
+        await DeviceToken.deleteMany({});
+        await request('POST', '/notifications/devices', {
+            token: trainerToken,
+            body: { token: tokenFor(label), platform: 'web' },
+        });
+    };
+
+    await check('delivery uses ClientSubscription when the User snapshot differs', async () => {
+        await isolateOutbox();
+        await registerTrainerDevice('snapdiff');
+        const client = await makeClient('snapdiff', 0);
+        await User.updateOne({ _id: client._id }, { $set: { endDate: utcDate(20) } });
+        await NotificationOutbox.create({
+            idempotencyKey: `snapdiff:${client.subscriptionId}`,
+            type: 'subscription_expires_today',
+            recipientUserId: trainer._id,
+            recipientRole: 'trainer',
+            clientId: client._id,
+            subscriptionId: client.subscriptionId,
+            utcDate: now.toISOString().slice(0, 10),
+            status: OUTBOX_STATUSES.PENDING,
+            nextRetryAt: new Date(),
+        });
+        sendImpl = async () => ({ messageId: 'mock' });
+        sends.length = 0;
+        await processOutboxBatch({ now, limit: 5 });
+        const row = await NotificationOutbox.findOne({ idempotencyKey: `snapdiff:${client.subscriptionId}` });
+        assert.equal(row.status, OUTBOX_STATUSES.SENT);
+        assert.equal(sends.length, 1);
+    });
+
+    await check('subscription end date change before delivery skips FCM', async () => {
+        await isolateOutbox();
+        await registerTrainerDevice('endchange');
+        const client = await makeClient('endchange', 0);
+        await ClientSubscription.updateOne(
+            { _id: client.subscriptionId },
+            { $set: { endDate: utcDate(12) }, $inc: { __v: 1 } }
+        );
+        await NotificationOutbox.create({
+            idempotencyKey: `endchange:${client.subscriptionId}`,
+            type: 'subscription_expires_today',
+            recipientUserId: trainer._id,
+            recipientRole: 'trainer',
+            clientId: client._id,
+            subscriptionId: client.subscriptionId,
+            utcDate: now.toISOString().slice(0, 10),
+            status: OUTBOX_STATUSES.PENDING,
+            nextRetryAt: new Date(),
+        });
+        sends.length = 0;
+        await processOutboxBatch({ now, limit: 5 });
+        const row = await NotificationOutbox.findOne({ idempotencyKey: `endchange:${client.subscriptionId}` });
+        assert.equal(row.status, OUTBOX_STATUSES.SKIPPED);
+        assert.equal(row.lastError, 'package_state_changed');
+        assert.equal(sends.length, 0);
+    });
+
+    await check('subscription cancellation before delivery skips FCM', async () => {
+        await isolateOutbox();
+        await registerTrainerDevice('delcancel');
+        const client = await makeClient('delcancel', 0);
+        await clientSubscriptionService.cancelSubscription({
+            trainerId: String(trainer._id),
+            clientId: String(client._id),
+        });
+        await NotificationOutbox.create({
+            idempotencyKey: `delcancel:${client.subscriptionId}`,
+            type: 'subscription_expires_today',
+            recipientUserId: trainer._id,
+            recipientRole: 'trainer',
+            clientId: client._id,
+            subscriptionId: client.subscriptionId,
+            utcDate: now.toISOString().slice(0, 10),
+            status: OUTBOX_STATUSES.PENDING,
+            nextRetryAt: new Date(),
+        });
+        sends.length = 0;
+        await processOutboxBatch({ now, limit: 5 });
+        const row = await NotificationOutbox.findOne({ idempotencyKey: `delcancel:${client.subscriptionId}` });
+        assert.equal(row.status, OUTBOX_STATUSES.SKIPPED);
+        assert.equal(row.lastError, 'subscription_not_active');
+        assert.equal(sends.length, 0);
+    });
+
+    await check('client deactivation before delivery skips FCM', async () => {
+        await isolateOutbox();
+        await registerTrainerDevice('deldeact');
+        const client = await makeClient('deldeact', 0);
+        await clientService.deleteClient(String(client._id), String(trainer._id));
+        await NotificationOutbox.create({
+            idempotencyKey: `deldeact:${client.subscriptionId}`,
+            type: 'subscription_expires_today',
+            recipientUserId: trainer._id,
+            recipientRole: 'trainer',
+            clientId: client._id,
+            subscriptionId: client.subscriptionId,
+            utcDate: now.toISOString().slice(0, 10),
+            status: OUTBOX_STATUSES.PENDING,
+            nextRetryAt: new Date(),
+        });
+        sends.length = 0;
+        await processOutboxBatch({ now, limit: 5 });
+        const row = await NotificationOutbox.findOne({ idempotencyKey: `deldeact:${client.subscriptionId}` });
+        assert.equal(row.status, OUTBOX_STATUSES.SKIPPED);
+        assert.equal(row.lastError, 'client_inactive');
+        assert.equal(sends.length, 0);
+    });
+
+    await check('trainer ownership change before delivery skips FCM', async () => {
+        await isolateOutbox();
+        await registerTrainerDevice('delowner');
+        const client = await makeClient('delowner', 0);
+        await User.updateOne({ _id: client._id }, { $set: { trainer: other._id } });
+        await NotificationOutbox.create({
+            idempotencyKey: `delowner:${client.subscriptionId}`,
+            type: 'subscription_expires_today',
+            recipientUserId: trainer._id,
+            recipientRole: 'trainer',
+            clientId: client._id,
+            subscriptionId: client.subscriptionId,
+            utcDate: now.toISOString().slice(0, 10),
+            status: OUTBOX_STATUSES.PENDING,
+            nextRetryAt: new Date(),
+        });
+        sends.length = 0;
+        await processOutboxBatch({ now, limit: 5 });
+        const row = await NotificationOutbox.findOne({ idempotencyKey: `delowner:${client.subscriptionId}` });
+        assert.equal(row.status, OUTBOX_STATUSES.SKIPPED);
+        assert.equal(row.lastError, 'client_ownership_changed');
+        assert.equal(sends.length, 0);
+        await User.updateOne({ _id: client._id }, { $set: { trainer: trainer._id } });
+    });
+
+    await check('historical subscription events stay bound to their own subscription id', async () => {
+        await isolateOutbox();
+        await registerTrainerDevice('histsub');
+        const client = await makeClient('histsub', 0);
+        const currentId = client.subscriptionId;
+        await ClientSubscription.updateOne(
+            { _id: currentId },
+            { $set: { status: 'completed' }, $inc: { __v: 1 } }
+        );
+        const newer = await ClientSubscription.create({
+            trainerId: trainer._id,
+            clientId: client._id,
+            packageDuration: '1_month',
+            startDate: utcDate(-2),
+            endDate: utcDate(0),
+            status: 'active',
+        });
+        await NotificationOutbox.create({
+            idempotencyKey: `hist-old:${currentId}`,
+            type: 'subscription_expires_today',
+            recipientUserId: trainer._id,
+            recipientRole: 'trainer',
+            clientId: client._id,
+            subscriptionId: currentId,
+            utcDate: now.toISOString().slice(0, 10),
+            status: OUTBOX_STATUSES.PENDING,
+            nextRetryAt: new Date(),
+        });
+        await NotificationOutbox.create({
+            idempotencyKey: `hist-new:${newer._id}`,
+            type: 'subscription_expires_today',
+            recipientUserId: trainer._id,
+            recipientRole: 'trainer',
+            clientId: client._id,
+            subscriptionId: newer._id,
+            utcDate: now.toISOString().slice(0, 10),
+            status: OUTBOX_STATUSES.PENDING,
+            nextRetryAt: new Date(),
+        });
+        sends.length = 0;
+        await processOutboxBatch({ now, limit: 5 });
+        const oldRow = await NotificationOutbox.findOne({ idempotencyKey: `hist-old:${currentId}` });
+        const newRow = await NotificationOutbox.findOne({ idempotencyKey: `hist-new:${newer._id}` });
+        assert.equal(oldRow.status, OUTBOX_STATUSES.SKIPPED);
+        assert.equal(oldRow.lastError, 'subscription_not_active');
+        assert.equal(newRow.status, OUTBOX_STATUSES.SENT);
+        assert.equal(sends.length, 1);
+    });
+
+    await check('legacy events without subscriptionId resolve only when unambiguous', async () => {
+        await isolateOutbox();
+        await registerTrainerDevice('legacyno');
+        const client = await makeClient('legacyno', 0);
+        await NotificationOutbox.create({
+            idempotencyKey: subscriptionIdempotencyKey(
+                client._id,
+                'subscription_expires_today',
+                now.toISOString().slice(0, 10)
+            ),
+            type: 'subscription_expires_today',
+            recipientUserId: trainer._id,
+            recipientRole: 'trainer',
+            clientId: client._id,
+            utcDate: now.toISOString().slice(0, 10),
+            status: OUTBOX_STATUSES.PENDING,
+            nextRetryAt: new Date(),
+        });
+        sends.length = 0;
+        await processOutboxBatch({ now, limit: 5 });
+        const row = await NotificationOutbox.findOne({
+            idempotencyKey: subscriptionIdempotencyKey(
+                client._id,
+                'subscription_expires_today',
+                now.toISOString().slice(0, 10)
+            ),
+        });
+        assert.equal(row.status, OUTBOX_STATUSES.SENT);
+        assert.equal(row.subscriptionId, null);
+        assert.equal(sends.length, 1);
+    });
+
+    await check('legacy events without subscriptionVersion skip the version check', async () => {
+        await isolateOutbox();
+        await registerTrainerDevice('legacyno');
+        const client = await makeClient('legacyver', 0);
+        await ClientSubscription.updateOne({ _id: client.subscriptionId }, { $inc: { __v: 1 } });
+        await NotificationOutbox.create({
+            idempotencyKey: `legacy-ver:${client.subscriptionId}`,
+            type: 'subscription_expires_today',
+            recipientUserId: trainer._id,
+            recipientRole: 'trainer',
+            clientId: client._id,
+            subscriptionId: client.subscriptionId,
+            utcDate: now.toISOString().slice(0, 10),
+            status: OUTBOX_STATUSES.PENDING,
+            nextRetryAt: new Date(),
+        });
+        sends.length = 0;
+        await processOutboxBatch({ now, limit: 5 });
+        const row = await NotificationOutbox.findOne({ idempotencyKey: `legacy-ver:${client.subscriptionId}` });
+        assert.equal(row.subscriptionVersion, null);
+        assert.equal(row.status, OUTBOX_STATUSES.SENT);
+        assert.equal(sends.length, 1);
+    });
+
+    await check('invalid subscription event is skipped without an FCM call', async () => {
+        await isolateOutbox();
+        await registerTrainerDevice('invalidskip');
+        const client = await makeClient('invalidskip', 0);
+        await NotificationOutbox.create({
+            idempotencyKey: `invalid-skip:${client._id}`,
+            type: 'subscription_expires_today',
+            recipientUserId: trainer._id,
+            recipientRole: 'trainer',
+            clientId: client._id,
+            subscriptionId: new mongoose.Types.ObjectId(),
+            utcDate: now.toISOString().slice(0, 10),
+            status: OUTBOX_STATUSES.PENDING,
+            nextRetryAt: new Date(),
+        });
+        sends.length = 0;
+        await processOutboxBatch({ now, limit: 5 });
+        const row = await NotificationOutbox.findOne({ idempotencyKey: `invalid-skip:${client._id}` });
+        assert.equal(row.status, OUTBOX_STATUSES.SKIPPED);
+        assert.equal(row.lastError, 'subscription_missing');
+        assert.equal(sends.length, 0);
+    });
+
+    await check('valid subscription event sends to all eligible devices', async () => {
+        await isolateOutbox();
+        await DeviceToken.deleteMany({});
+        await request('POST', '/notifications/devices', {
+            token: trainerToken,
+            body: { token: tokenFor('alldev-a'), platform: 'web' },
+        });
+        await request('POST', '/notifications/devices', {
+            token: trainerToken,
+            body: { token: tokenFor('alldev-b'), platform: 'ios' },
+        });
+        const client = await makeClient('alldev', 0);
+        await NotificationOutbox.create({
+            idempotencyKey: `alldev:${client.subscriptionId}`,
+            type: 'subscription_expires_today',
+            recipientUserId: trainer._id,
+            recipientRole: 'trainer',
+            clientId: client._id,
+            subscriptionId: client.subscriptionId,
+            utcDate: now.toISOString().slice(0, 10),
+            status: OUTBOX_STATUSES.PENDING,
+            nextRetryAt: new Date(),
+        });
+        sendImpl = async () => ({ messageId: 'mock' });
+        sends.length = 0;
+        await processOutboxBatch({ now, limit: 5 });
+        const row = await NotificationOutbox.findOne({ idempotencyKey: `alldev:${client.subscriptionId}` });
+        assert.equal(row.status, OUTBOX_STATUSES.SENT);
+        assert.equal(sends.length, 2);
+    });
+
+    await check('delivery retry after a transient failure remains unchanged', async () => {
+        await isolateOutbox();
+        await registerTrainerDevice('delretry');
+        const client = await makeClient('delretry', 0);
+        await NotificationOutbox.create({
+            idempotencyKey: `delretry:${client.subscriptionId}`,
+            type: 'subscription_expires_today',
+            recipientUserId: trainer._id,
+            recipientRole: 'trainer',
+            clientId: client._id,
+            subscriptionId: client.subscriptionId,
+            utcDate: now.toISOString().slice(0, 10),
+            status: OUTBOX_STATUSES.PENDING,
+            nextRetryAt: new Date(),
+        });
+        sendImpl = async () => {
+            const error = new Error('unavailable');
+            error.code = 'messaging/server-unavailable';
+            throw error;
+        };
+        await processOutboxBatch({ now, limit: 5 });
+        const failed = await NotificationOutbox.findOne({ idempotencyKey: `delretry:${client.subscriptionId}` });
+        assert.equal(failed.status, OUTBOX_STATUSES.FAILED);
+        failed.nextRetryAt = new Date(Date.now() - 1000);
+        await failed.save();
+        sendImpl = async () => ({ messageId: 'mock' });
+        sends.length = 0;
+        await processOutboxBatch({ now, limit: 5 });
+        const sent = await NotificationOutbox.findById(failed._id);
+        assert.equal(sent.status, OUTBOX_STATUSES.SENT);
+        assert.equal(sends.length, 1);
+    });
+
+    await check('lifecycle change during delivery validation skips FCM', async () => {
+        await isolateOutbox();
+        await registerTrainerDevice('delrace');
+        const client = await makeClient('delrace', 0);
+        await NotificationOutbox.create({
+            idempotencyKey: `delrace:${client.subscriptionId}`,
+            type: 'subscription_expires_today',
+            recipientUserId: trainer._id,
+            recipientRole: 'trainer',
+            clientId: client._id,
+            subscriptionId: client.subscriptionId,
+            utcDate: now.toISOString().slice(0, 10),
+            status: OUTBOX_STATUSES.PENDING,
+            nextRetryAt: new Date(),
+        });
+        sends.length = 0;
+        await processOutboxBatch({
+            now,
+            limit: 5,
+            beforeDeliver: async () => {
+                await clientSubscriptionService.cancelSubscription({
+                    trainerId: String(trainer._id),
+                    clientId: String(client._id),
+                });
+            },
+        });
+        const row = await NotificationOutbox.findOne({ idempotencyKey: `delrace:${client.subscriptionId}` });
+        assert.equal(row.status, OUTBOX_STATUSES.SKIPPED);
+        assert.equal(row.lastError, 'subscription_not_active');
+        assert.equal(sends.length, 0);
+    });
+
+    const stubIdleStage = async () => ({
+        recovered: 0,
+        scanned: 0,
+        enqueued: 0,
+        repaired: 0,
+        stoppedForBudget: false,
+        completedPass: true,
+    });
+
+    await check('frequent scheduler invocations resume remaining due work without duplicating outbox rows', async () => {
+        await isolateDueJobs();
+        await isolateOutbox();
+        const first = await makeClient('freq1', 0);
+        const second = await makeClient('freq2', 0);
+        await NotificationOutbox.deleteMany({ clientId: { $in: [first._id, second._id] } });
+        const firstPass = await processDueScheduledNotifications({ now, maxJobs: 1 });
+        assert.equal(firstPass.claimed, 1);
+        const secondPass = await processDueScheduledNotifications({ now, maxJobs: 5 });
+        assert.equal(secondPass.claimed >= 1, true);
+        assert.equal(
+            await NotificationScheduledSubscription.countDocuments({
+                subscriptionId: { $in: [first.subscriptionId, second.subscriptionId] },
+                scheduledUtcDate: now.toISOString().slice(0, 10),
+                status: SCHEDULED_JOB_STATUSES.COMPLETED,
+            }),
+            2
+        );
+        assert.equal(
+            await NotificationOutbox.countDocuments({
+                clientId: { $in: [first._id, second._id] },
+                type: 'subscription_expires_today',
+            }),
+            2
+        );
+        const again = await processDueScheduledNotifications({ now, maxJobs: 5 });
+        assert.equal(again.claimed, 0);
+        assert.equal(TARGET_SCHEDULER_INTERVAL_MS, 60 * 1000);
+    });
+
+    await check('a missed invocation still processes overdue scheduled jobs', async () => {
+        await isolateDueJobs();
+        const client = await makeClient('missed', 0);
+        await NotificationOutbox.deleteMany({ clientId: client._id });
+        await NotificationScheduledSubscription.updateOne(
+            {
+                subscriptionId: client.subscriptionId,
+                scheduledUtcDate: now.toISOString().slice(0, 10),
+            },
+            {
+                $set: {
+                    scheduledAt: new Date(now.getTime() - 2 * 60 * 60 * 1000),
+                    nextRetryAt: new Date(now.getTime() - 2 * 60 * 60 * 1000),
+                    status: SCHEDULED_JOB_STATUSES.PENDING,
+                },
+            }
+        );
+        await processDueScheduledNotifications({ now, maxJobs: 5 });
+        const job = await NotificationScheduledSubscription.findOne({
+            subscriptionId: client.subscriptionId,
+            scheduledUtcDate: now.toISOString().slice(0, 10),
+        });
+        assert.equal(job.status, SCHEDULED_JOB_STATUSES.COMPLETED);
+        assert.equal(await NotificationOutbox.countDocuments({ clientId: client._id }), 1);
+    });
+
+    await check('same-day expiry delay inside the grace window is still delivered', async () => {
+        await isolateOutbox();
+        await registerTrainerDevice('graceok');
+        const client = await makeClient('graceok', -1);
+        const eventDate = utcDate(-1).toISOString().slice(0, 10);
+        const graceNow = new Date(utcCalendarDayMs(utcDate(-1)) + 24 * 60 * 60 * 1000 + 2 * 60 * 60 * 1000);
+        await NotificationOutbox.create({
+            idempotencyKey: `grace-ok:${client.subscriptionId}`,
+            type: 'subscription_expires_today',
+            recipientUserId: trainer._id,
+            recipientRole: 'trainer',
+            clientId: client._id,
+            subscriptionId: client.subscriptionId,
+            utcDate: eventDate,
+            status: OUTBOX_STATUSES.PENDING,
+            nextRetryAt: new Date(),
+        });
+        sendImpl = async () => ({ messageId: 'mock' });
+        sends.length = 0;
+        await processOutboxBatch({ now: graceNow, limit: 5 });
+        const row = await NotificationOutbox.findOne({ idempotencyKey: `grace-ok:${client.subscriptionId}` });
+        assert.equal(row.status, OUTBOX_STATUSES.SENT);
+        assert.equal(sends.length, 1);
+        assert.equal(sends[0].data.title, 'Subscription expires today');
+        assert.equal(EXPIRES_TODAY_DELIVERY_GRACE_MS, 6 * 60 * 60 * 1000);
+    });
+
+    await check('same-day expiry after the grace window is skipped and not sent', async () => {
+        await isolateOutbox();
+        await registerTrainerDevice('graceend');
+        const client = await makeClient('graceend', -1);
+        const eventDate = utcDate(-1).toISOString().slice(0, 10);
+        const elapsedNow = new Date(
+            utcCalendarDayMs(utcDate(-1)) + 24 * 60 * 60 * 1000 + EXPIRES_TODAY_DELIVERY_GRACE_MS
+        );
+        await NotificationOutbox.create({
+            idempotencyKey: `grace-end:${client.subscriptionId}`,
+            type: 'subscription_expires_today',
+            recipientUserId: trainer._id,
+            recipientRole: 'trainer',
+            clientId: client._id,
+            subscriptionId: client.subscriptionId,
+            utcDate: eventDate,
+            status: OUTBOX_STATUSES.PENDING,
+            nextRetryAt: new Date(),
+        });
+        sends.length = 0;
+        await processOutboxBatch({ now: elapsedNow, limit: 5 });
+        const row = await NotificationOutbox.findOne({ idempotencyKey: `grace-end:${client.subscriptionId}` });
+        assert.equal(row.status, OUTBOX_STATUSES.SKIPPED);
+        assert.equal(row.lastError, 'expires_today_grace_elapsed');
+        assert.equal(sends.length, 0);
+    });
+
+    await check('a changed end date during the grace window is not delivered', async () => {
+        await isolateOutbox();
+        await registerTrainerDevice('gracechg');
+        const client = await makeClient('gracechg', -1);
+        const eventDate = utcDate(-1).toISOString().slice(0, 10);
+        const graceNow = new Date(utcCalendarDayMs(utcDate(-1)) + 24 * 60 * 60 * 1000 + 2 * 60 * 60 * 1000);
+        await ClientSubscription.updateOne(
+            { _id: client.subscriptionId },
+            { $set: { endDate: utcDate(20) }, $inc: { __v: 1 } }
+        );
+        await NotificationOutbox.create({
+            idempotencyKey: `grace-chg:${client.subscriptionId}`,
+            type: 'subscription_expires_today',
+            recipientUserId: trainer._id,
+            recipientRole: 'trainer',
+            clientId: client._id,
+            subscriptionId: client.subscriptionId,
+            utcDate: eventDate,
+            status: OUTBOX_STATUSES.PENDING,
+            nextRetryAt: new Date(),
+        });
+        sends.length = 0;
+        await processOutboxBatch({ now: graceNow, limit: 5 });
+        const row = await NotificationOutbox.findOne({ idempotencyKey: `grace-chg:${client.subscriptionId}` });
+        assert.equal(row.status, OUTBOX_STATUSES.SKIPPED);
+        assert.equal(row.lastError, 'package_state_changed');
+        assert.equal(sends.length, 0);
+    });
+
+    await check('scheduled-job retry waits 30 seconds and honors longer backoff', async () => {
+        await isolateDueJobs();
+        const client = await makeClient('jobretry', 0);
+        const job = await NotificationScheduledSubscription.findOne({
+            subscriptionId: client.subscriptionId,
+            scheduledUtcDate: now.toISOString().slice(0, 10),
+        });
+        await NotificationScheduledSubscription.updateOne(
+            { _id: job._id },
+            {
+                $set: {
+                    status: SCHEDULED_JOB_STATUSES.FAILED,
+                    attempts: 1,
+                    nextRetryAt: new Date(now.getTime() + 30 * 1000),
+                },
+            }
+        );
+        const early = await processDueScheduledNotifications({ now, maxJobs: 5 });
+        assert.equal(early.claimed, 0);
+        await NotificationScheduledSubscription.updateOne(
+            { _id: job._id },
+            { $set: { nextRetryAt: new Date(now.getTime() - 1) } }
+        );
+        await processDueScheduledNotifications({
+            now,
+            maxJobs: 5,
+            enqueueFn: async () => {
+                throw new Error('enqueue_failed');
+            },
+        });
+        const failed = await NotificationScheduledSubscription.findById(job._id);
+        assert.equal(failed.status, SCHEDULED_JOB_STATUSES.FAILED);
+        assert.equal(failed.attempts, 2);
+        assert.equal(failed.nextRetryAt.getTime() >= now.getTime() + 55 * 1000, true);
+        assert.equal(failed.nextRetryAt.getTime() <= now.getTime() + 65 * 1000, true);
+        const blocked = await processDueScheduledNotifications({ now, maxJobs: 5 });
+        assert.equal(blocked.claimed, 0);
+
+        const firstFailClient = await makeClient('jobretry30', 0);
+        const firstFailJob = await NotificationScheduledSubscription.findOne({
+            subscriptionId: firstFailClient.subscriptionId,
+            scheduledUtcDate: now.toISOString().slice(0, 10),
+        });
+        const firstFailNow = new Date();
+        await processDueScheduledNotifications({
+            now: firstFailNow,
+            maxJobs: 5,
+            enqueueFn: async () => {
+                throw new Error('enqueue_failed');
+            },
+        });
+        const firstFailed = await NotificationScheduledSubscription.findById(firstFailJob._id);
+        assert.equal(firstFailed.status, SCHEDULED_JOB_STATUSES.FAILED);
+        assert.equal(firstFailed.attempts, 1);
+        assert.equal(firstFailed.nextRetryAt.getTime() >= firstFailNow.getTime() + 25 * 1000, true);
+        assert.equal(firstFailed.nextRetryAt.getTime() <= firstFailNow.getTime() + 35 * 1000, true);
+        const stillWaiting = await processDueScheduledNotifications({ now: firstFailNow, maxJobs: 5 });
+        assert.equal(stillWaiting.claimed, 0);
+    });
+
+    await check('overlapping scheduler invocations skip due processing and still drain', async () => {
+        await NotificationSchedulerLock.updateOne(
+            { key: SCHEDULER_LOCK_KEY },
+            {
+                $set: {
+                    owner: 'held-scheduler',
+                    lockedUntil: new Date(Date.now() + 60 * 1000),
+                },
+            },
+            { upsert: true }
+        );
+        let dueStarted = false;
+        let drainStarted = false;
+        const result = await runNotificationJobs({
+            recoverFn: stubIdleStage,
+            enqueueFn: async () => {
+                dueStarted = true;
+                return stubIdleStage();
+            },
+            drainFn: async () => {
+                drainStarted = true;
+                return { claimed: 0, sent: 0, skipped: 0, retried: 0, stoppedForBudget: false };
+            },
+            repairFn: stubIdleStage,
+        });
+        assert.equal(result.locked, false);
+        assert.equal(dueStarted, false);
+        assert.equal(drainStarted, true);
+        assert.equal(result.subscription.status, 'skipped');
+        assert.equal(result.stages.at(-1), 'drain');
+        await NotificationSchedulerLock.updateOne(
+            { key: SCHEDULER_LOCK_KEY },
+            { $set: { lockedUntil: new Date(0) } }
+        );
+    });
+
+    await check('an expired scheduler lock is reclaimed by the next invocation', async () => {
+        await NotificationSchedulerLock.updateOne(
+            { key: SCHEDULER_LOCK_KEY },
+            {
+                $set: {
+                    owner: 'expired-scheduler',
+                    lockedUntil: new Date(0),
+                },
+            },
+            { upsert: true }
+        );
+        let dueStarted = false;
+        const result = await runNotificationJobs({
+            recoverFn: stubIdleStage,
+            enqueueFn: async () => {
+                dueStarted = true;
+                return stubIdleStage();
+            },
+            drainFn: async () => ({ claimed: 0, sent: 0, skipped: 0, retried: 0, stoppedForBudget: false }),
+            repairFn: stubIdleStage,
+        });
+        assert.equal(result.locked, true);
+        assert.equal(dueStarted, true);
+    });
+
+    await check('worker budget exhaustion leaves due jobs recoverable on the next run', async () => {
+        await isolateDueJobs();
+        const client = await makeClient('jobbudget', 0);
+        await NotificationOutbox.deleteMany({ clientId: client._id });
+        const paused = await processDueScheduledNotifications({
+            now,
+            deadlineAt: Date.now() - 1,
+            maxJobs: 5,
+        });
+        assert.equal(paused.stoppedForBudget, true);
+        assert.equal(paused.claimed, 0);
+        const pending = await NotificationScheduledSubscription.findOne({
+            subscriptionId: client.subscriptionId,
+            scheduledUtcDate: now.toISOString().slice(0, 10),
+        });
+        assert.equal(pending.status, SCHEDULED_JOB_STATUSES.PENDING);
+        await processDueScheduledNotifications({ now, maxJobs: 5 });
+        const completed = await NotificationScheduledSubscription.findById(pending._id);
+        assert.equal(completed.status, SCHEDULED_JOB_STATUSES.COMPLETED);
+    });
+
+    await check('a large due queue is processed across multiple bounded runs', async () => {
+        await isolateDueJobs();
+        const clients = [];
+        for (let index = 0; index < 6; index += 1) {
+            clients.push(await makeClient(`queue${index}`, 0));
+        }
+        await NotificationOutbox.deleteMany({ clientId: { $in: clients.map((client) => client._id) } });
+        const first = await processDueScheduledNotifications({ now, maxJobs: 2 });
+        assert.equal(first.claimed, 2);
+        assert.equal(first.completedPass, false);
+        const remainingAfterFirst = await NotificationScheduledSubscription.countDocuments({
+            subscriptionId: { $in: clients.map((client) => client.subscriptionId) },
+            scheduledUtcDate: now.toISOString().slice(0, 10),
+            status: SCHEDULED_JOB_STATUSES.PENDING,
+        });
+        assert.equal(remainingAfterFirst, 4);
+        await processDueScheduledNotifications({ now, maxJobs: 2 });
+        await processDueScheduledNotifications({ now, maxJobs: 5 });
+        assert.equal(
+            await NotificationScheduledSubscription.countDocuments({
+                subscriptionId: { $in: clients.map((client) => client.subscriptionId) },
+                scheduledUtcDate: now.toISOString().slice(0, 10),
+                status: SCHEDULED_JOB_STATUSES.COMPLETED,
+            }),
+            6
+        );
+    });
+
+    await check('exhausted scheduled jobs stay visible and require an explicit retry', async () => {
+        await isolateDueJobs();
+        const client = await makeClient('exhausted', 0);
+        const job = await NotificationScheduledSubscription.findOne({
+            subscriptionId: client.subscriptionId,
+            scheduledUtcDate: now.toISOString().slice(0, 10),
+        });
+        await NotificationScheduledSubscription.updateOne(
+            { _id: job._id },
+            {
+                $set: {
+                    status: SCHEDULED_JOB_STATUSES.FAILED,
+                    attempts: SCHEDULED_JOB_MAX_ATTEMPTS,
+                    nextRetryAt: new Date(EXHAUSTED_RETRY_AT),
+                    lastError: 'enqueue_failed',
+                },
+            }
+        );
+        const summary = await summarizeNotificationOperations(now);
+        assert.equal(
+            summary.exhaustedScheduledJobs.some((item) => item.id === String(job._id)),
+            true
+        );
+        const ignored = await processDueScheduledNotifications({ now, maxJobs: 5 });
+        assert.equal(ignored.claimed, 0);
+        const refused = await retryExhaustedScheduledJob(new mongoose.Types.ObjectId());
+        assert.equal(refused.matched, false);
+        const retried = await retryExhaustedScheduledJob(job._id, now);
+        assert.equal(retried.matched, true);
+        await processDueScheduledNotifications({ now, maxJobs: 5 });
+        const recovered = await NotificationScheduledSubscription.findById(job._id);
+        assert.equal(recovered.status, SCHEDULED_JOB_STATUSES.COMPLETED);
+        const inspectSource = await readFile(
+            new URL('./inspect-notification-ops.mjs', import.meta.url),
+            'utf8'
+        );
+        assert.equal(inspectSource.includes('--confirm-retry'), true);
+        assert.equal(inspectSource.includes('--confirm-production-ops'), true);
+    });
+
+    await check('outbox drain runs after due-job processing in the same invocation', async () => {
+        await isolateDueJobs();
+        await isolateOutbox();
+        await registerTrainerDevice('drainafter');
+        const client = await makeClient('drainafter', 0);
+        await NotificationOutbox.deleteMany({ clientId: client._id });
+        sendImpl = async () => ({ messageId: 'mock' });
+        sends.length = 0;
+        const result = await runNotificationJobs({
+            recoverFn: stubIdleStage,
+            repairFn: stubIdleStage,
+        });
+        assert.equal(result.stages.at(-1), 'drain');
+        assert.equal(result.stages.indexOf('subscription') < result.stages.indexOf('drain'), true);
+        const job = await NotificationScheduledSubscription.findOne({
+            subscriptionId: client.subscriptionId,
+            scheduledUtcDate: now.toISOString().slice(0, 10),
+        });
+        assert.equal(job.status, SCHEDULED_JOB_STATUSES.COMPLETED);
+        const row = await NotificationOutbox.findOne({
+            clientId: client._id,
+            type: 'subscription_expires_today',
+            utcDate: now.toISOString().slice(0, 10),
+        });
+        assert.equal(row.status, OUTBOX_STATUSES.SENT);
+        assert.equal(sends.length >= 1, true);
+    });
+
+    await check('cron authentication remains fail-closed after scheduler changes', async () => {
+        const previousCron = process.env.CRON_SECRET;
+        const previousLegacy = process.env.NOTIFICATION_CRON_SECRET;
+        delete process.env.CRON_SECRET;
+        delete process.env.NOTIFICATION_CRON_SECRET;
+        try {
+            const missingConfig = await request('GET', '/internal/notifications/run', {
+                authorization: 'Bearer anything',
+            });
+            assert.equal(missingConfig.status, 503);
+        } finally {
+            if (previousCron === undefined) delete process.env.CRON_SECRET;
+            else process.env.CRON_SECRET = previousCron;
+            if (previousLegacy === undefined) delete process.env.NOTIFICATION_CRON_SECRET;
+            else process.env.NOTIFICATION_CRON_SECRET = previousLegacy;
+        }
+        const vercel = JSON.parse(await readFile(new URL('../vercel.json', import.meta.url), 'utf8'));
+        assert.equal(vercel.crons[0].schedule, '0 8 * * *');
+    });
+
+    await check('worker budget stays below the external scheduler timeout', async () => {
+        assert.equal(SAFE_WORKER_BUDGET_MS, 20 * 1000);
+        assert.equal(EXTERNAL_SCHEDULER_TIMEOUT_MS, 30 * 1000);
+        assert.equal(SAFE_WORKER_BUDGET_MS < EXTERNAL_SCHEDULER_TIMEOUT_MS, true);
+        const capped = await runNotificationJobs({
+            timeBudgetMs: 40 * 1000,
+            recoverFn: stubIdleStage,
+            enqueueFn: stubIdleStage,
+            drainFn: async () => ({ claimed: 0, sent: 0, skipped: 0, retried: 0, stoppedForBudget: false }),
+            repairFn: stubIdleStage,
+        });
+        assert.equal(capped.budgets.totalMs, SAFE_WORKER_BUDGET_MS);
+        const defaults = await runNotificationJobs({
+            recoverFn: stubIdleStage,
+            enqueueFn: stubIdleStage,
+            drainFn: async () => ({ claimed: 0, sent: 0, skipped: 0, retried: 0, stoppedForBudget: false }),
+            repairFn: stubIdleStage,
+        });
+        assert.equal(defaults.budgets.totalMs <= SAFE_WORKER_BUDGET_MS, true);
+        assert.equal(defaults.budgets.totalMs < EXTERNAL_SCHEDULER_TIMEOUT_MS, true);
+    });
+
+    await check('budget exhaustion leaves due jobs for the next invocation', async () => {
+        await isolateDueJobs();
+        const first = await makeClient('budgetnext1', 0);
+        const second = await makeClient('budgetnext2', 0);
+        await NotificationOutbox.deleteMany({ clientId: { $in: [first._id, second._id] } });
+        const paused = await runNotificationJobs({
+            timeBudgetMs: 1,
+            recoverFn: stubIdleStage,
+            repairFn: stubIdleStage,
+            drainFn: async () => ({ claimed: 0, sent: 0, skipped: 0, retried: 0, stoppedForBudget: true }),
+        });
+        assert.equal(paused.ok, true);
+        assert.equal(paused.subscription.stoppedForBudget, true);
+        assert.equal(
+            await NotificationScheduledSubscription.countDocuments({
+                subscriptionId: { $in: [first.subscriptionId, second.subscriptionId] },
+                scheduledUtcDate: now.toISOString().slice(0, 10),
+                status: SCHEDULED_JOB_STATUSES.PENDING,
+            }),
+            2
+        );
+        const resumed = await runNotificationJobs({
+            recoverFn: stubIdleStage,
+            repairFn: stubIdleStage,
+            drainFn: async () => ({ claimed: 0, sent: 0, skipped: 0, retried: 0, stoppedForBudget: false }),
+        });
+        assert.equal(resumed.ok, true);
+        assert.equal(
+            await NotificationScheduledSubscription.countDocuments({
+                subscriptionId: { $in: [first.subscriptionId, second.subscriptionId] },
+                scheduledUtcDate: now.toISOString().slice(0, 10),
+                status: SCHEDULED_JOB_STATUSES.COMPLETED,
+            }),
+            2
+        );
+    });
+
+    await check('partial due processing resumes on the following run', async () => {
+        await isolateDueJobs();
+        const clients = [];
+        for (let index = 0; index < 4; index += 1) {
+            clients.push(await makeClient(`partialdue${index}`, 0));
+        }
+        await NotificationOutbox.deleteMany({ clientId: { $in: clients.map((client) => client._id) } });
+        const first = await processDueScheduledNotifications({ now, maxJobs: 1 });
+        assert.equal(first.claimed, 1);
+        assert.equal(
+            await NotificationScheduledSubscription.countDocuments({
+                subscriptionId: { $in: clients.map((client) => client.subscriptionId) },
+                scheduledUtcDate: now.toISOString().slice(0, 10),
+                status: SCHEDULED_JOB_STATUSES.PENDING,
+            }),
+            3
+        );
+        await processDueScheduledNotifications({ now, maxJobs: 10 });
+        assert.equal(
+            await NotificationScheduledSubscription.countDocuments({
+                subscriptionId: { $in: clients.map((client) => client.subscriptionId) },
+                scheduledUtcDate: now.toISOString().slice(0, 10),
+                status: SCHEDULED_JOB_STATUSES.COMPLETED,
+            }),
+            4
+        );
+    });
+
+    await check('scheduler lock is released after a paused run', async () => {
+        const result = await runNotificationJobs({
+            timeBudgetMs: 1,
+            recoverFn: stubIdleStage,
+            enqueueFn: async () => ({ scanned: 0, enqueued: 0, stoppedForBudget: true, completedPass: false }),
+            drainFn: async () => ({ claimed: 0, sent: 0, skipped: 0, retried: 0, stoppedForBudget: true }),
+            repairFn: stubIdleStage,
+        });
+        assert.equal(result.locked, true);
+        const lock = await NotificationSchedulerLock.findOne({ key: SCHEDULER_LOCK_KEY });
+        assert.equal(Boolean(lock), true);
+        assert.equal(new Date(lock.lockedUntil).getTime() <= Date.now(), true);
+        const next = await runNotificationJobs({
+            recoverFn: stubIdleStage,
+            enqueueFn: stubIdleStage,
+            drainFn: async () => ({ claimed: 0, sent: 0, skipped: 0, retried: 0, stoppedForBudget: false }),
+            repairFn: stubIdleStage,
+        });
+        assert.equal(next.locked, true);
+    });
+
+    await check('authenticated scheduler endpoint returns while work may remain', async () => {
+        await isolateDueJobs();
+        await isolateOutbox();
+        const previousCron = process.env.CRON_SECRET;
+        const previousLegacy = process.env.NOTIFICATION_CRON_SECRET;
+        process.env.CRON_SECRET = 'test-cron-secret-phase3';
+        delete process.env.NOTIFICATION_CRON_SECRET;
+        try {
+            const started = Date.now();
+            const res = await request('GET', '/internal/notifications/run', {
+                authorization: 'Bearer test-cron-secret-phase3',
+            });
+            const elapsedMs = Date.now() - started;
+            assert.equal(res.status, 200);
+            assert.equal(res.json.data.ok, true);
+            assert.equal(elapsedMs < EXTERNAL_SCHEDULER_TIMEOUT_MS, true);
+            assert.equal(res.json.data.budgets.totalMs <= SAFE_WORKER_BUDGET_MS, true);
+            const lock = await NotificationSchedulerLock.findOne({ key: SCHEDULER_LOCK_KEY });
+            if (lock) {
+                assert.equal(new Date(lock.lockedUntil).getTime() <= Date.now(), true);
+            }
+        } finally {
+            if (previousCron === undefined) delete process.env.CRON_SECRET;
+            else process.env.CRON_SECRET = previousCron;
+            if (previousLegacy === undefined) delete process.env.NOTIFICATION_CRON_SECRET;
+            else process.env.NOTIFICATION_CRON_SECRET = previousLegacy;
+        }
     });
 
     server.close();

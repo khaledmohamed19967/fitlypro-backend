@@ -192,14 +192,17 @@ export const syncUserPackageSnapshotFromSubscription = async (
  */
 export const clearUserPackageSnapshotIfMatchesSubscription = async (
     clientId,
-    subscription
+    subscription,
+    { session } = {}
 ) => {
     const plain = toPlainObject(subscription);
     const startMs = utcCalendarDayMs(plain.startDate);
 
-    const client = await User.findOne({ _id: clientId, role: 'client' }).select(
+    let clientQuery = User.findOne({ _id: clientId, role: 'client' }).select(
         'startDate endDate packageDuration'
     );
+    if (session) clientQuery = clientQuery.session(session);
+    const client = await clientQuery;
 
     if (!client) {
         throw new ApiError(
@@ -241,7 +244,8 @@ export const clearUserPackageSnapshotIfMatchesSubscription = async (
                 endDate: null,
                 packageDuration: null,
             },
-        }
+        },
+        session ? { session } : {}
     );
 
     return { cleared: true };

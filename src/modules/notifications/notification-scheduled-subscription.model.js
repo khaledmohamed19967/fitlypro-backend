@@ -31,6 +31,7 @@ const notificationScheduledSubscriptionSchema = new mongoose.Schema(
         scheduledAt: { type: Date, required: true },
         scheduledUtcDate: { type: String, required: true },
         expectedEndDate: { type: Date, required: true },
+        subscriptionVersion: { type: Number, default: 0 },
         status: {
             type: String,
             required: true,
@@ -74,6 +75,10 @@ notificationScheduledSubscriptionSchema.index(
 notificationScheduledSubscriptionSchema.index(
     { clientId: 1, status: 1 },
     { name: 'notification_scheduled_subscription_client_status' }
+);
+notificationScheduledSubscriptionSchema.index(
+    { status: 1, _id: 1 },
+    { name: 'notification_scheduled_subscription_status_id' }
 );
 
 const NotificationScheduledSubscription = mongoose.model(

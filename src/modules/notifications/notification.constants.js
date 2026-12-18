@@ -22,13 +22,17 @@ export const OUTBOX_MAX_ATTEMPTS = 8;
 export const OUTBOX_STALE_PROCESSING_MS = 5 * 60 * 1000;
 export const OUTBOX_BASE_RETRY_MS = 30 * 1000;
 export const OUTBOX_MAX_RETRY_MS = 60 * 60 * 1000;
+export const TARGET_SCHEDULER_INTERVAL_MS = 60 * 1000;
+export const EXPIRES_TODAY_DELIVERY_GRACE_MS = 6 * 60 * 60 * 1000;
+export const EXHAUSTED_RETRY_AT = '9999-01-01T00:00:00.000Z';
 export const SCHEDULER_LOCK_KEY = 'subscription-notifications';
 export const SCHEDULER_LOCK_MS = 10 * 60 * 1000;
 export const CLIENT_SCAN_BATCH_SIZE = 100;
 export const OUTBOX_PROCESS_BATCH_SIZE = 25;
-export const OUTBOX_DRAIN_TIME_BUDGET_MS = 40 * 1000;
-export const WORKER_TIME_BUDGET_MS = 40 * 1000;
-export const SAFE_WORKER_BUDGET_MS = 40 * 1000;
+export const OUTBOX_DRAIN_TIME_BUDGET_MS = 20 * 1000;
+export const WORKER_TIME_BUDGET_MS = 20 * 1000;
+export const SAFE_WORKER_BUDGET_MS = 20 * 1000;
+export const EXTERNAL_SCHEDULER_TIMEOUT_MS = 30 * 1000;
 export const PLATFORM_MAX_DURATION_MS = 60 * 1000;
 export const PLATFORM_SAFETY_MARGIN_MS = 20 * 1000;
 export const CURSOR_LEASE_MS = 90 * 1000;
@@ -47,10 +51,19 @@ export const SCHEDULED_JOB_STATUSES = Object.freeze({
     CANCELLED: 'cancelled',
     FAILED: 'failed',
 });
+export const EXECUTABLE_SCHEDULED_JOB_STATUSES = Object.freeze([
+    SCHEDULED_JOB_STATUSES.PENDING,
+    SCHEDULED_JOB_STATUSES.FAILED,
+    SCHEDULED_JOB_STATUSES.PROCESSING,
+]);
 export const SCHEDULED_JOB_BATCH_SIZE = 25;
 export const SCHEDULED_JOB_STALE_MS = 5 * 60 * 1000;
 export const SCHEDULED_JOB_MAX_ATTEMPTS = 8;
 export const SCHEDULE_REPAIR_BATCH_SIZE = 25;
+export const SCHEDULE_REPAIR_MAX_RECONCILE_ATTEMPTS = 3;
+export const CLIENT_SUBSCRIPTION_STATUS_ID_INDEX = 'client_subscription_status_id';
+export const SCHEDULED_JOB_STATUS_ID_INDEX = 'notification_scheduled_subscription_status_id';
+export const RECOVERY_CURSOR_LEASE_INDEX = 'notification_recovery_cursor_lease';
 
 export const INVALID_TOKEN_CODES = Object.freeze([
     'messaging/invalid-registration-token',

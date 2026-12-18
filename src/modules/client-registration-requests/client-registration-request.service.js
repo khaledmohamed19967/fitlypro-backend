@@ -19,6 +19,7 @@ import ClientProspectInvitation from '../client-prospect-invitations/client-pros
 import { CLIENT_PROSPECT_INVITATION_STATUS } from '../client-prospect-invitations/client-prospect-invitation.constants.js';
 import ClientSubscription from '../client-subscriptions/client-subscription.model.js';
 import clientSubscriptionService from '../client-subscriptions/client-subscription.service.js';
+import { cancelPendingSubscriptionJobs } from '../notifications/notification.subscription-schedule.service.js';
 import {
     loadHealthOptionsMap,
     mapOrderedHealthOptions,
@@ -204,10 +205,13 @@ const rollbackNewClient = async (requestId, userId) => {
             String(linked.registrationRequestId) === String(requestId)
         ) {
             if (linked.trainer) {
+                await cancelPendingSubscriptionJobs({ clientId: linked._id });
                 await ClientSubscription.deleteMany({
                     clientId: linked._id,
                     trainerId: linked.trainer,
                 });
+            } else {
+                await cancelPendingSubscriptionJobs({ clientId: linked._id });
             }
             await NutritionProfile.deleteMany({ clientId: linked._id });
             await User.findByIdAndDelete(linked._id);
@@ -1439,6 +1443,8 @@ const getById = async (requestId, trainerId) => {
 
     return mapDetailItem(request, invitation);
 };
+
+export { rollbackNewClient };
 
 export default {
     list,

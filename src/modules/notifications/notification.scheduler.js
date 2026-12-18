@@ -192,22 +192,30 @@ export const runNotificationJobs = async ({
         if (locked) {
             stages.push('subscription');
             const dueDeadlineAt = overallDeadlineAt - budgets.drainReserveMs;
-            subscription =
-                (await runStage(
-                    'subscription',
-                    () => enqueueFn(now, { deadlineAt: dueDeadlineAt }),
-                    failures
-                )) || subscription;
-            if (
-                subscription &&
-                !subscription.stoppedForBudget &&
-                Date.now() + 250 < dueDeadlineAt
-            ) {
-                await runStage(
-                    'subscription-repair',
-                    () => repairFn({ deadlineAt: dueDeadlineAt, maxBatches: 1 }),
-                    failures
-                );
+            if (Date.now() >= dueDeadlineAt) {
+                subscription = {
+                    ...subscription,
+                    stoppedForBudget: true,
+                    acquired: true,
+                };
+            } else {
+                subscription =
+                    (await runStage(
+                        'subscription',
+                        () => enqueueFn(now, { deadlineAt: dueDeadlineAt }),
+                        failures
+                    )) || subscription;
+                if (
+                    subscription &&
+                    !subscription.stoppedForBudget &&
+                    Date.now() + 250 < dueDeadlineAt
+                ) {
+                    await runStage(
+                        'subscription-repair',
+                        () => repairFn({ deadlineAt: dueDeadlineAt }),
+                        failures
+                    );
+                }
             }
         }
 

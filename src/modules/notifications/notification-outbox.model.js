@@ -39,6 +39,10 @@ const notificationOutboxSchema = new mongoose.Schema(
             ref: 'ClientSubscription',
             default: null,
         },
+        subscriptionVersion: {
+            type: Number,
+            default: null,
+        },
         utcDate: {
             type: String,
             default: null,

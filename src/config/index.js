@@ -164,7 +164,7 @@ const config = {
         ),
         outboxDrainTimeBudgetMs: readPositiveInteger(
             process.env.NOTIFICATION_OUTBOX_DRAIN_BUDGET_MS,
-            40 * 1000
+            20 * 1000
         ),
     },
 

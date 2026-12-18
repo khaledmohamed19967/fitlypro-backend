@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import ClientSubscription from '../client-subscriptions/client-subscription.model.js';
 import {
     classifySubscriptionPackage,
@@ -8,12 +9,21 @@ import {
 import NotificationRecoveryCursor from './notification-recovery-cursor.model.js';
 import NotificationScheduledSubscription from './notification-scheduled-subscription.model.js';
 import {
+    CURSOR_LEASE_MS,
+    EXECUTABLE_SCHEDULED_JOB_STATUSES,
     NOTIFICATION_TYPES,
     SCHEDULE_REPAIR_BATCH_SIZE,
+    SCHEDULE_REPAIR_MAX_RECONCILE_ATTEMPTS,
     SCHEDULED_JOB_STATUSES,
     SUBSCRIPTION_SCHEDULE_JOB_REPAIR_CURSOR_KEY,
     SUBSCRIPTION_SCHEDULE_REPAIR_CURSOR_KEY,
 } from './notification.constants.js';
+import {
+    acquireCursorLease,
+    holdsCursorLease,
+    releaseCursorLease,
+    saveOwnedCursor,
+} from './notification.cursor-lease.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -115,8 +125,7 @@ export const scheduleNeedsRepair = async (subscription, now = new Date()) => {
         const job = jobs.find((entry) => entry.idempotencyKey === key);
         if (!job || job.status === SCHEDULED_JOB_STATUSES.CANCELLED) return true;
         if (
-            (job.status === SCHEDULED_JOB_STATUSES.PENDING ||
-                job.status === SCHEDULED_JOB_STATUSES.FAILED) &&
+            EXECUTABLE_SCHEDULED_JOB_STATUSES.includes(job.status) &&
             utcCalendarDayMs(job.expectedEndDate) !== utcCalendarDayMs(source.endDate)
         ) {
             return true;
@@ -126,8 +135,7 @@ export const scheduleNeedsRepair = async (subscription, now = new Date()) => {
     const today = new Date(now).toISOString().slice(0, 10);
     return jobs.some(
         (job) =>
-            (job.status === SCHEDULED_JOB_STATUSES.PENDING ||
-                job.status === SCHEDULED_JOB_STATUSES.FAILED) &&
+            EXECUTABLE_SCHEDULED_JOB_STATUSES.includes(job.status) &&
             job.scheduledUtcDate >= today &&
             !desiredKeys.has(job.idempotencyKey)
     );
@@ -150,15 +158,15 @@ export const syncSubscriptionSchedule = async (subscription, { session, now = ne
     await NotificationScheduledSubscription.updateMany(
         {
             subscriptionId: source._id,
-            status: {
-                $in: [SCHEDULED_JOB_STATUSES.PENDING, SCHEDULED_JOB_STATUSES.FAILED],
-            },
+            status: { $in: [...EXECUTABLE_SCHEDULED_JOB_STATUSES] },
             scheduledUtcDate: { $gte: today },
             ...(desiredKeys.length ? { idempotencyKey: { $nin: desiredKeys } } : {}),
         },
         { $set: { status: SCHEDULED_JOB_STATUSES.CANCELLED, claimOwner: null } },
         options
     );
+
+    const subscriptionVersion = source.__v ?? 0;
 
     for (const job of desired) {
         const idempotencyKey = scheduledSubscriptionKey(
@@ -184,6 +192,7 @@ export const syncSubscriptionSchedule = async (subscription, { session, now = ne
                     $set: {
                         trainerId: source.trainerId,
                         expectedEndDate: job.expectedEndDate,
+                        subscriptionVersion,
                     },
                 },
                 { upsert: true, ...options }
@@ -199,6 +208,7 @@ export const syncSubscriptionSchedule = async (subscription, { session, now = ne
                     status: SCHEDULED_JOB_STATUSES.PENDING,
                     trainerId: source.trainerId,
                     expectedEndDate: job.expectedEndDate,
+                    subscriptionVersion,
                     nextRetryAt: job.scheduledAt,
                     claimOwner: null,
                     lastError: null,
@@ -215,9 +225,7 @@ export const cancelPendingSubscriptionJobs = async (filter, { session } = {}) =>
     const result = await NotificationScheduledSubscription.updateMany(
         {
             ...filter,
-            status: {
-                $in: [SCHEDULED_JOB_STATUSES.PENDING, SCHEDULED_JOB_STATUSES.FAILED],
-            },
+            status: { $in: [...EXECUTABLE_SCHEDULED_JOB_STATUSES] },
         },
         { $set: { status: SCHEDULED_JOB_STATUSES.CANCELLED, claimOwner: null } },
         session ? { session } : {}
@@ -225,123 +233,299 @@ export const cancelPendingSubscriptionJobs = async (filter, { session } = {}) =>
     return result.modifiedCount;
 };
 
-export const repairSubscriptionSchedules = async ({
-    deadlineAt = null,
-    batchSize = SCHEDULE_REPAIR_BATCH_SIZE,
-    maxBatches = null,
-} = {}) => {
-    const summary = {
-        scanned: 0,
-        repaired: 0,
-        batches: 0,
-        stoppedForBudget: false,
-        completedPass: false,
+const subscriptionVersionToken = (subscription) => {
+    if (!subscription) return null;
+    return [
+        String(subscription._id),
+        subscription.status ?? '',
+        subscription.packageDuration ?? '',
+        subscription.__v ?? '',
+        subscription.updatedAt ? new Date(subscription.updatedAt).toISOString() : '',
+        subscription.endDate ? new Date(subscription.endDate).toISOString() : '',
+        subscription.startDate ? new Date(subscription.startDate).toISOString() : '',
+        String(subscription.trainerId ?? ''),
+    ].join('|');
+};
+
+const loadSubscription = (subscriptionId) =>
+    ClientSubscription.findById(subscriptionId).lean();
+
+export const inspectSubscriptionSchedule = async (subscriptionId, now = new Date()) => {
+    const subscription = await loadSubscription(subscriptionId);
+    const jobs = await NotificationScheduledSubscription.find({ subscriptionId })
+        .select('idempotencyKey type scheduledUtcDate status expectedEndDate')
+        .sort({ scheduledUtcDate: 1, type: 1 })
+        .lean();
+    const expected = subscription ? buildDesiredSubscriptionJobs(subscription, now) : [];
+    const expectedKeys = expected.map((job) =>
+        scheduledSubscriptionKey(subscription._id, job.type, job.scheduledUtcDate)
+    );
+    const needsRepair = subscription
+        ? subscription.status === 'active'
+            ? await scheduleNeedsRepair(subscription, now)
+            : jobs.some((job) => EXECUTABLE_SCHEDULED_JOB_STATUSES.includes(job.status))
+        : jobs.some((job) => EXECUTABLE_SCHEDULED_JOB_STATUSES.includes(job.status));
+
+    return {
+        subscriptionId: String(subscriptionId),
+        found: Boolean(subscription),
+        status: subscription?.status ?? null,
+        version: subscription ? subscriptionVersionToken(subscription) : null,
+        expected,
+        jobs,
+        expectedKeys,
+        needsRepair,
     };
-    const cursor = await NotificationRecoveryCursor.findOne({
-        key: SUBSCRIPTION_SCHEDULE_REPAIR_CURSOR_KEY,
-    }).lean();
-    let lastId = cursor?.lastRequestId || null;
+};
 
-    for (;;) {
-        if (deadlineAt && Date.now() >= deadlineAt) {
-            summary.stoppedForBudget = true;
-            break;
-        }
-        if (maxBatches !== null && summary.batches >= maxBatches) break;
-
-        const query = { status: 'active' };
-        if (lastId) query._id = { $gt: lastId };
-        const subscriptions = await ClientSubscription.find(query)
-            .sort({ _id: 1 })
-            .limit(batchSize)
-            .lean();
-        summary.batches += 1;
-
-        if (subscriptions.length === 0) {
-            await NotificationRecoveryCursor.updateOne(
-                { key: SUBSCRIPTION_SCHEDULE_REPAIR_CURSOR_KEY },
-                { $set: { lastRequestId: null } },
-                { upsert: true }
-            );
-            summary.completedPass = true;
-            break;
+export const reconcileSubscriptionSchedule = async (
+    subscriptionId,
+    { now = new Date(), beforeWrite = null } = {}
+) => {
+    for (let attempt = 1; attempt <= SCHEDULE_REPAIR_MAX_RECONCILE_ATTEMPTS; attempt += 1) {
+        const latest = await loadSubscription(subscriptionId);
+        if (!latest) {
+            const cancelled = await cancelPendingSubscriptionJobs({ subscriptionId });
+            return { repaired: cancelled > 0, reason: 'subscription_missing', attempts: attempt };
         }
 
-        for (const subscription of subscriptions) {
-            if (deadlineAt && Date.now() >= deadlineAt) {
-                summary.stoppedForBudget = true;
-                return summary;
-            }
-            summary.scanned += 1;
-            if (await scheduleNeedsRepair(subscription)) {
-                await syncSubscriptionSchedule(subscription);
-                summary.repaired += 1;
-            }
-            lastId = subscription._id;
-            await NotificationRecoveryCursor.updateOne(
-                { key: SUBSCRIPTION_SCHEDULE_REPAIR_CURSOR_KEY },
-                { $set: { lastRequestId: lastId } },
-                { upsert: true }
-            );
+        if (latest.status !== 'active') {
+            const cancelled = await cancelPendingSubscriptionJobs({ subscriptionId: latest._id });
+            return { repaired: cancelled > 0, reason: 'subscription_not_active', attempts: attempt };
         }
 
-        if (subscriptions.length < batchSize) {
-            await NotificationRecoveryCursor.updateOne(
-                { key: SUBSCRIPTION_SCHEDULE_REPAIR_CURSOR_KEY },
-                { $set: { lastRequestId: null } },
-                { upsert: true }
-            );
-            summary.completedPass = true;
-            break;
+        const needsRepair = await scheduleNeedsRepair(latest, now);
+        if (!needsRepair) {
+            return { repaired: false, reason: 'consistent', attempts: attempt };
         }
+
+        if (beforeWrite) await beforeWrite(latest, attempt);
+
+        const fresh = await loadSubscription(subscriptionId);
+        if (!fresh || subscriptionVersionToken(fresh) !== subscriptionVersionToken(latest)) {
+            continue;
+        }
+
+        await syncSubscriptionSchedule(fresh, { now });
+
+        const after = await loadSubscription(subscriptionId);
+        if (!after || subscriptionVersionToken(after) !== subscriptionVersionToken(fresh)) {
+            continue;
+        }
+
+        return { repaired: true, reason: 'synced', attempts: attempt };
     }
 
-    if (!summary.stoppedForBudget && (!deadlineAt || Date.now() < deadlineAt)) {
-        const jobCursor = await NotificationRecoveryCursor.findOne({
-            key: SUBSCRIPTION_SCHEDULE_JOB_REPAIR_CURSOR_KEY,
-        }).lean();
-        const jobQuery = {
-            status: {
-                $in: [SCHEDULED_JOB_STATUSES.PENDING, SCHEDULED_JOB_STATUSES.FAILED],
-            },
-        };
-        if (jobCursor?.lastRequestId) jobQuery._id = { $gt: jobCursor.lastRequestId };
-        const pendingJobs = await NotificationScheduledSubscription.find(jobQuery)
-            .sort({ _id: 1 })
-            .limit(batchSize)
-            .lean();
-        let lastJobId = jobCursor?.lastRequestId || null;
-        for (const job of pendingJobs) {
+    return { repaired: false, reason: 'concurrent_change', attempts: SCHEDULE_REPAIR_MAX_RECONCILE_ATTEMPTS };
+};
+
+const saveRepairCursor = (key, lastRequestId, owner) =>
+    saveOwnedCursor(
+        NotificationRecoveryCursor,
+        key,
+        owner,
+        { lastRequestId },
+        new Date()
+    );
+
+const extendRepairLease = (key, owner) =>
+    NotificationRecoveryCursor.updateOne(
+        { key, owner, lockedUntil: { $gt: new Date() } },
+        { $set: { lockedUntil: new Date(Date.now() + CURSOR_LEASE_MS) } }
+    );
+
+const repairOwnedPass = async ({
+    key,
+    owner,
+    deadlineAt,
+    batchSize,
+    maxBatches,
+    loadBatch,
+    processItem,
+    summary,
+}) => {
+    const leased = await acquireCursorLease(
+        NotificationRecoveryCursor,
+        key,
+        owner,
+        new Date()
+    );
+    if (!leased) {
+        summary.acquired = false;
+        return summary;
+    }
+
+    summary.acquired = true;
+    let lastId = leased.lastRequestId || null;
+
+    try {
+        for (;;) {
             if (deadlineAt && Date.now() >= deadlineAt) {
                 summary.stoppedForBudget = true;
                 break;
             }
-            const subscription = await ClientSubscription.findById(job.subscriptionId).lean();
-            if (!subscription || subscription.status !== 'active') {
-                await cancelPendingSubscriptionJobs({ _id: job._id });
-                summary.repaired += 1;
-            } else if (await scheduleNeedsRepair(subscription)) {
-                await syncSubscriptionSchedule(subscription);
-                summary.repaired += 1;
+            if (maxBatches !== null && summary.batches >= maxBatches) break;
+
+            const ownsLease = await holdsCursorLease(
+                NotificationRecoveryCursor,
+                key,
+                owner,
+                new Date()
+            );
+            if (!ownsLease) {
+                summary.lostOwnership = true;
+                return summary;
             }
-            lastJobId = job._id;
+
+            const items = await loadBatch(lastId, batchSize);
+            summary.batches += 1;
+
+            if (items.length === 0) {
+                const reset = await saveRepairCursor(key, null, owner);
+                if (!reset) {
+                    summary.lostOwnership = true;
+                    return summary;
+                }
+                summary.completedPass = true;
+                break;
+            }
+
+            for (const item of items) {
+                if (deadlineAt && Date.now() >= deadlineAt) {
+                    summary.stoppedForBudget = true;
+                    return summary;
+                }
+
+                const stillOwner = await holdsCursorLease(
+                    NotificationRecoveryCursor,
+                    key,
+                    owner,
+                    new Date()
+                );
+                if (!stillOwner) {
+                    summary.lostOwnership = true;
+                    return summary;
+                }
+
+                summary.scanned += 1;
+                const result = await processItem(item);
+                if (result?.repaired) summary.repaired += 1;
+                if (result?.skipped) summary.skipped += 1;
+
+                lastId = item._id;
+                const saved = await saveRepairCursor(key, lastId, owner);
+                if (!saved) {
+                    summary.lostOwnership = true;
+                    return summary;
+                }
+                await extendRepairLease(key, owner);
+            }
+
+            if (items.length < batchSize) {
+                const reset = await saveRepairCursor(key, null, owner);
+                if (!reset) {
+                    summary.lostOwnership = true;
+                    return summary;
+                }
+                summary.completedPass = true;
+                break;
+            }
         }
-        await NotificationRecoveryCursor.updateOne(
-            { key: SUBSCRIPTION_SCHEDULE_JOB_REPAIR_CURSOR_KEY },
-            {
-                $set: {
-                    lastRequestId:
-                        pendingJobs.length < batchSize || summary.stoppedForBudget
-                            ? summary.stoppedForBudget
-                                ? lastJobId
-                                : null
-                            : lastJobId,
-                },
-            },
-            { upsert: true }
-        );
+
+        return summary;
+    } finally {
+        await releaseCursorLease(NotificationRecoveryCursor, key, owner);
+    }
+};
+
+export const repairSubscriptionSchedules = async ({
+    deadlineAt = null,
+    batchSize = SCHEDULE_REPAIR_BATCH_SIZE,
+    maxBatches = null,
+    owner = crypto.randomUUID(),
+    now = new Date(),
+    beforeWrite = null,
+} = {}) => {
+    const summary = {
+        scanned: 0,
+        repaired: 0,
+        skipped: 0,
+        batches: 0,
+        stoppedForBudget: false,
+        completedPass: false,
+        acquired: false,
+        lostOwnership: false,
+        jobPassCompleted: false,
+    };
+
+    await repairOwnedPass({
+        key: SUBSCRIPTION_SCHEDULE_REPAIR_CURSOR_KEY,
+        owner,
+        deadlineAt,
+        batchSize,
+        maxBatches,
+        summary,
+        loadBatch: (lastId, limit) => {
+            const query = { status: 'active' };
+            if (lastId) query._id = { $gt: lastId };
+            return ClientSubscription.find(query).sort({ _id: 1 }).limit(limit).lean();
+        },
+        processItem: async (subscription) =>
+            reconcileSubscriptionSchedule(subscription._id, { now, beforeWrite }),
+    });
+
+    if (
+        summary.lostOwnership ||
+        summary.acquired === false ||
+        summary.stoppedForBudget ||
+        (deadlineAt && Date.now() >= deadlineAt)
+    ) {
+        return summary;
     }
 
+    const jobSummary = {
+        scanned: 0,
+        repaired: 0,
+        skipped: 0,
+        batches: 0,
+        stoppedForBudget: false,
+        completedPass: false,
+        acquired: false,
+        lostOwnership: false,
+    };
+
+    await repairOwnedPass({
+        key: SUBSCRIPTION_SCHEDULE_JOB_REPAIR_CURSOR_KEY,
+        owner: `${owner}:jobs`,
+        deadlineAt,
+        batchSize,
+        maxBatches,
+        summary: jobSummary,
+        loadBatch: (lastId, limit) => {
+            const query = {
+                status: { $in: [...EXECUTABLE_SCHEDULED_JOB_STATUSES] },
+            };
+            if (lastId) query._id = { $gt: lastId };
+            return NotificationScheduledSubscription.find(query).sort({ _id: 1 }).limit(limit).lean();
+        },
+        processItem: async (job) => {
+            const latest = await loadSubscription(job.subscriptionId);
+            if (!latest || latest.status !== 'active') {
+                const cancelled = await cancelPendingSubscriptionJobs({ _id: job._id });
+                return { repaired: cancelled > 0 };
+            }
+            return reconcileSubscriptionSchedule(latest._id, { now, beforeWrite });
+        },
+    });
+
+    summary.scanned += jobSummary.scanned;
+    summary.repaired += jobSummary.repaired;
+    summary.skipped += jobSummary.skipped;
+    summary.batches += jobSummary.batches;
+    summary.stoppedForBudget = summary.stoppedForBudget || jobSummary.stoppedForBudget;
+    summary.lostOwnership = summary.lostOwnership || jobSummary.lostOwnership;
+    summary.jobPassCompleted = Boolean(jobSummary.completedPass);
+    if (jobSummary.acquired === false) summary.acquired = false;
     return summary;
 };
 

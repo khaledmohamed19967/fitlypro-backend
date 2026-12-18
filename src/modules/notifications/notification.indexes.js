@@ -4,6 +4,7 @@ import NotificationSchedulerLock from './notification-scheduler-lock.model.js';
 import NotificationRecoveryCursor from './notification-recovery-cursor.model.js';
 import NotificationSubscriptionCursor from './notification-subscription-cursor.model.js';
 import NotificationScheduledSubscription from './notification-scheduled-subscription.model.js';
+import ClientSubscription from '../client-subscriptions/client-subscription.model.js';
 
 export const NOTIFICATION_INDEXES = Object.freeze([
     {
@@ -28,6 +29,16 @@ export const NOTIFICATION_INDEXES = Object.freeze([
         keys: { key: 1 },
         options: { unique: true, name: 'notification_recovery_cursor_key_unique' },
         duplicateField: 'key',
+    },
+    {
+        collection: () => NotificationRecoveryCursor.collection.collectionName,
+        keys: { key: 1, owner: 1, lockedUntil: 1 },
+        options: { name: 'notification_recovery_cursor_lease' },
+    },
+    {
+        collection: () => ClientSubscription.collection.collectionName,
+        keys: { status: 1, _id: 1 },
+        options: { name: 'client_subscription_status_id' },
     },
     {
         collection: () => NotificationSubscriptionCursor.collection.collectionName,
@@ -66,6 +77,11 @@ export const NOTIFICATION_INDEXES = Object.freeze([
         collection: () => NotificationScheduledSubscription.collection.collectionName,
         keys: { clientId: 1, status: 1 },
         options: { name: 'notification_scheduled_subscription_client_status' },
+    },
+    {
+        collection: () => NotificationScheduledSubscription.collection.collectionName,
+        keys: { status: 1, _id: 1 },
+        options: { name: 'notification_scheduled_subscription_status_id' },
     },
     {
         collection: () => NotificationOutbox.collection.collectionName,

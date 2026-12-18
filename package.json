@@ -70,7 +70,9 @@
     "test:workout-plan-single-current": "node scripts/test-workout-plan-single-current.mjs --target=testing",
     "test:trainer-notifications": "node scripts/test-trainer-notifications.mjs --target=testing",
     "jobs:notifications": "node scripts/run-notification-jobs.mjs",
-    "ensure:notification-indexes": "node scripts/ensure-notification-indexes.mjs"
+    "ensure:notification-indexes": "node scripts/ensure-notification-indexes.mjs",
+    "inspect:subscription-schedule": "node scripts/inspect-subscription-schedule.mjs",
+    "inspect:notification-ops": "node scripts/inspect-notification-ops.mjs"
   },
   "keywords": [
     "fitness",

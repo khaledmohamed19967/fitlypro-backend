@@ -13,6 +13,11 @@ const notificationRecoveryCursorSchema = new mongoose.Schema(
     { timestamps: true }
 );
 
+notificationRecoveryCursorSchema.index(
+    { key: 1, owner: 1, lockedUntil: 1 },
+    { name: 'notification_recovery_cursor_lease' }
+);
+
 const NotificationRecoveryCursor = mongoose.model(
     'NotificationRecoveryCursor',
     notificationRecoveryCursorSchema
