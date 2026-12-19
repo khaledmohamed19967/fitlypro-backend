@@ -2,6 +2,7 @@ import express from 'express';
 import { protect } from '../../middlewares/auth.middleware.js';
 import { validate } from '../../middlewares/validate.js';
 import {
+    inspectFirebaseConfig,
     listDevices,
     registerDevice,
     runScheduledNotifications,
@@ -23,5 +24,6 @@ router.post('/test', protect, sendTestNotification);
 export const notificationJobRoutes = express.Router();
 notificationJobRoutes.get('/run', runScheduledNotifications);
 notificationJobRoutes.post('/run', runScheduledNotifications);
+notificationJobRoutes.get('/firebase-config', inspectFirebaseConfig);
 
 export default router;

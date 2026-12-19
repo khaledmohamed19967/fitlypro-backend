@@ -8,6 +8,35 @@ const APP_NAME = 'fitlyflow-fcm';
 let cachedMessaging = null;
 let testMessaging = null;
 
+const REQUIRED_SERVICE_ACCOUNT_FIELDS = ['project_id', 'client_email', 'private_key'];
+
+const emptyRequiredFieldReport = () =>
+    Object.fromEntries(
+        REQUIRED_SERVICE_ACCOUNT_FIELDS.map((field) => [
+            field,
+            { exists: false, nonEmptyString: false },
+        ])
+    );
+
+const inspectRequiredFields = (parsed) => {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return emptyRequiredFieldReport();
+    }
+
+    return Object.fromEntries(
+        REQUIRED_SERVICE_ACCOUNT_FIELDS.map((field) => {
+            const value = parsed[field];
+            return [
+                field,
+                {
+                    exists: Object.prototype.hasOwnProperty.call(parsed, field),
+                    nonEmptyString: typeof value === 'string' && Boolean(value.trim()),
+                },
+            ];
+        })
+    );
+};
+
 const readServiceAccount = () => {
     const raw = config.firebase.serviceAccountJson;
     if (raw) {
@@ -44,21 +73,7 @@ const readServiceAccount = () => {
     return null;
 };
 
-export const isFirebaseConfigured = () => {
-    try {
-        return Boolean(readServiceAccount());
-    } catch {
-        return false;
-    }
-};
-
-/**
- * Return the single Firebase Messaging client.
- * Tests may inject a mock with setFirebaseMessagingForTests.
- * Does not send messages.
- */
-export const getFirebaseMessaging = () => {
-    if (testMessaging) return testMessaging;
+const initializeFirebaseMessaging = () => {
     if (cachedMessaging) return cachedMessaging;
 
     const serviceAccount = readServiceAccount();
@@ -79,6 +94,72 @@ export const getFirebaseMessaging = () => {
 
     cachedMessaging = getMessaging(app);
     return cachedMessaging;
+};
+
+const classifyFirebaseConfigError = (error) => {
+    if (error?.statusCode !== 503) return 'init_failed';
+    if (error.message === 'Firebase service account JSON is invalid') return 'invalid_json';
+    if (error.message === 'Firebase service account is incomplete') return 'incomplete';
+    if (error.message === 'Push notifications are not configured') return 'missing';
+    return 'configuration';
+};
+
+export const isFirebaseConfigured = () => {
+    try {
+        return Boolean(readServiceAccount());
+    } catch {
+        return false;
+    }
+};
+
+/**
+ * Return the single Firebase Messaging client.
+ * Tests may inject a mock with setFirebaseMessagingForTests.
+ * Does not send messages.
+ */
+export const getFirebaseMessaging = () => {
+    if (testMessaging) return testMessaging;
+    return initializeFirebaseMessaging();
+};
+
+/**
+ * Safe runtime diagnostic. Reports only presence, parse, field, and init status.
+ * Never returns credential values and never sends an FCM message.
+ */
+export const inspectFirebaseConfiguration = () => {
+    const rawEnv = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    const runtimeJson = config.firebase.serviceAccountJson;
+    const report = {
+        serviceAccountJsonExists: typeof rawEnv === 'string',
+        serviceAccountJsonNonEmpty: Boolean(runtimeJson),
+        parsesAsJson: false,
+        requiredFields: emptyRequiredFieldReport(),
+        initializationSucceeded: false,
+        messagingAvailable: false,
+        errorCode: null,
+    };
+
+    if (runtimeJson) {
+        try {
+            const parsed = JSON.parse(runtimeJson);
+            report.parsesAsJson = true;
+            report.requiredFields = inspectRequiredFields(parsed);
+        } catch {
+            report.parsesAsJson = false;
+        }
+    }
+
+    try {
+        const messaging = initializeFirebaseMessaging();
+        report.initializationSucceeded = Boolean(messaging);
+        report.messagingAvailable = Boolean(messaging);
+    } catch (error) {
+        report.initializationSucceeded = false;
+        report.messagingAvailable = false;
+        report.errorCode = classifyFirebaseConfigError(error);
+    }
+
+    return report;
 };
 
 export const setFirebaseMessagingForTests = (messaging) => {
