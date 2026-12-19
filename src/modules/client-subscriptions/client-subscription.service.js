@@ -23,6 +23,10 @@ import {
     resolveSubscriptionUpdateEligibility,
     SUBSCRIPTION_UPDATE_ERROR_CODES,
 } from './client-subscription-update.helpers.js';
+import {
+    cancelPendingSubscriptionJobs,
+    syncSubscriptionSchedule,
+} from '../notifications/notification.subscription-schedule.service.js';
 
 const ACTIVE_CONFLICT = () =>
     new ApiError(409, 'Client already has an active subscription', [
@@ -51,9 +55,6 @@ const findActiveSubscription = (trainerId, clientId) =>
  * @returns {Promise<object>}
  */
 const createSubscription = async ({ trainerId, clientId, packageDuration }) => {
-    const client = await loadClientForCoachMutation(clientId, trainerId);
-    assertClientActiveForNewActivity(client);
-
     if (!PACKAGE_DURATION_VALUES.includes(packageDuration)) {
         throw new ApiError(400, 'Invalid package duration', [
             {
@@ -64,44 +65,101 @@ const createSubscription = async ({ trainerId, clientId, packageDuration }) => {
         ]);
     }
 
+    assertTransactionSupport();
     const startDate = utcMidnightToday();
     const endDate = buildSubscriptionEndDate({ packageDuration, startDate });
-
-    const existingActive = await findActiveSubscription(trainerId, clientId);
-
-    if (existingActive) {
-        if (isSubscriptionDateExpired(existingActive)) {
-            existingActive.status = 'completed';
-            await existingActive.save();
-        } else {
-            throw ACTIVE_CONFLICT();
-        }
-    }
-
     let created;
-    try {
-        created = await ClientSubscription.create({
-            trainerId,
-            clientId,
-            packageDuration,
-            startDate,
-            endDate,
-            status: 'active',
-        });
-    } catch (err) {
-        throwIfDuplicateActiveSubscription(err);
-        throw err;
-    }
+    let createdId = null;
+    let session;
 
     try {
-        await syncUserPackageSnapshotFromSubscription(clientId, created);
-    } catch (err) {
-        if (err instanceof ApiError) {
-            throw err;
+        session = await mongoose.startSession();
+        await session.withTransaction(async () => {
+            created = null;
+            if (createdId) {
+                const replay = await ClientSubscription.findById(createdId).session(session);
+                if (replay) {
+                    created = replay;
+                    return;
+                }
+            }
+
+            const client = await loadClientForCoachMutation(clientId, trainerId, { session });
+            assertClientActiveForNewActivity(client);
+
+            const existingActive = await ClientSubscription.findOne({
+                trainerId,
+                clientId,
+                status: 'active',
+            }).session(session);
+
+            if (existingActive) {
+                if (isSubscriptionDateExpired(existingActive)) {
+                    const completed = await ClientSubscription.findOneAndUpdate(
+                        { _id: existingActive._id, status: 'active' },
+                        { $set: { status: 'completed' }, $inc: { __v: 1 } },
+                        { returnDocument: 'after', session }
+                    );
+                    if (!completed) {
+                        throw ACTIVE_CONFLICT();
+                    }
+                    await cancelPendingSubscriptionJobs(
+                        { subscriptionId: existingActive._id },
+                        { session }
+                    );
+                } else {
+                    throw ACTIVE_CONFLICT();
+                }
+            }
+
+            try {
+                const [row] = await ClientSubscription.create(
+                    [
+                        {
+                            trainerId,
+                            clientId,
+                            packageDuration,
+                            startDate,
+                            endDate,
+                            status: 'active',
+                        },
+                    ],
+                    { session }
+                );
+                created = row;
+            } catch (err) {
+                throwIfDuplicateActiveSubscription(err);
+                throw err;
+            }
+
+            await syncUserPackageSnapshotFromSubscription(clientId, created, { session });
+            await syncSubscriptionSchedule(created, { session });
+
+            createdId = created._id;
+        });
+    } catch (error) {
+        const duplicateCode =
+            error?.code === 11000 ||
+            error?.code === 112 ||
+            error?.codeName === 'DuplicateKey' ||
+            error?.codeName === 'WriteConflict' ||
+            error?.cause?.code === 11000;
+        if (!(error instanceof ApiError) || error.statusCode === 500) {
+            throwIfDuplicateActiveSubscription(error);
+            if (duplicateCode) {
+                throw ACTIVE_CONFLICT();
+            }
+            const raced = await findActiveSubscription(trainerId, clientId);
+            if (raced) {
+                throw ACTIVE_CONFLICT();
+            }
+        }
+        if (error instanceof ApiError) {
+            throw error;
         }
         throw new ApiError(
             500,
-            'Subscription created but failed to synchronize client package fields',
+            'Subscription created but failed to synchronize package or notification schedule',
             [
                 {
                     field: 'clientId',
@@ -110,8 +168,14 @@ const createSubscription = async ({ trainerId, clientId, packageDuration }) => {
                     code: 'SUBSCRIPTION_SNAPSHOT_SYNC_FAILED',
                 },
             ],
-            err?.stack
+            error?.stack
         );
+    } finally {
+        try {
+            await session?.endSession();
+        } catch {
+            // Do not replace the API result with driver cleanup details.
+        }
     }
 
     return mapClientSubscriptionToPublic(created);
@@ -341,6 +405,7 @@ const updateSubscription = async ({
             await syncUserPackageSnapshotFromSubscription(clientId, updated, {
                 session,
             });
+            await syncSubscriptionSchedule(updated, { session });
         });
     } catch (error) {
         if (error instanceof ApiError) {
@@ -422,33 +487,66 @@ const getSubscriptionHistory = async ({
  * @returns {Promise<object>}
  */
 const cancelSubscription = async ({ trainerId, clientId }) => {
-    const client = await loadClientForCoachMutation(clientId, trainerId);
-    assertClientActiveForNewActivity(client);
+    assertTransactionSupport();
+    let cancelled;
+    let session;
 
-    const active = await findActiveSubscription(trainerId, clientId);
+    try {
+        session = await mongoose.startSession();
+        await session.withTransaction(async () => {
+            cancelled = null;
+            const client = await loadClientForCoachMutation(clientId, trainerId, { session });
+            assertClientActiveForNewActivity(client);
 
-    if (!active) {
-        throw new ApiError(404, 'Active subscription not found', [
-            {
-                field: 'clientId',
-                message: 'No active subscription to cancel',
-                code: 'ACTIVE_SUBSCRIPTION_NOT_FOUND',
-            },
-        ]);
+            const active = await ClientSubscription.findOne({
+                trainerId,
+                clientId,
+                status: 'active',
+            }).session(session);
+
+            if (!active) {
+                throw new ApiError(404, 'Active subscription not found', [
+                    {
+                        field: 'clientId',
+                        message: 'No active subscription to cancel',
+                        code: 'ACTIVE_SUBSCRIPTION_NOT_FOUND',
+                    },
+                ]);
+            }
+
+            const nextStatus = isSubscriptionDateExpired(active) ? 'completed' : 'cancelled';
+            cancelled = await ClientSubscription.findOneAndUpdate(
+                { _id: active._id, status: 'active' },
+                { $set: { status: nextStatus }, $inc: { __v: 1 } },
+                { returnDocument: 'after', session }
+            );
+            if (!cancelled) {
+                throw new ApiError(404, 'Active subscription not found', [
+                    {
+                        field: 'clientId',
+                        message: 'No active subscription to cancel',
+                        code: 'ACTIVE_SUBSCRIPTION_NOT_FOUND',
+                    },
+                ]);
+            }
+
+            await cancelPendingSubscriptionJobs({ subscriptionId: cancelled._id }, { session });
+            await clearUserPackageSnapshotIfMatchesSubscription(clientId, cancelled, { session });
+        });
+    } catch (error) {
+        if (error instanceof ApiError) {
+            throw error;
+        }
+        throw new ApiError(500, 'Failed to cancel subscription');
+    } finally {
+        try {
+            await session?.endSession();
+        } catch {
+            // Do not replace the API result with driver cleanup details.
+        }
     }
 
-    if (isSubscriptionDateExpired(active)) {
-        active.status = 'completed';
-        await active.save();
-        await clearUserPackageSnapshotIfMatchesSubscription(clientId, active);
-        return mapClientSubscriptionToPublic(active);
-    }
-
-    active.status = 'cancelled';
-    await active.save();
-    await clearUserPackageSnapshotIfMatchesSubscription(clientId, active);
-
-    return mapClientSubscriptionToPublic(active);
+    return mapClientSubscriptionToPublic(cancelled);
 };
 
 export default {

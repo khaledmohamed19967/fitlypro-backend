@@ -2,10 +2,16 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import config from '../../config/index.js';
 import { ApiError } from '../../utils/ApiError.js';
 
-const getEncryptionKey = () => {
-    const encoded = config.firebase.deviceTokenEncryptionKey;
-    const key = encoded ? Buffer.from(encoded, 'base64') : null;
-    if (!key || key.length !== 32) {
+const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+
+export const decodeDeviceTokenEncryptionKey = (encoded = config.firebase.deviceTokenEncryptionKey) => {
+    const value = typeof encoded === 'string' ? encoded.trim() : '';
+    if (!value || value.length % 4 !== 0 || !BASE64_PATTERN.test(value)) {
+        throw new ApiError(503, 'Device token storage is not configured');
+    }
+
+    const key = Buffer.from(value, 'base64');
+    if (key.length !== 32) {
         throw new ApiError(503, 'Device token storage is not configured');
     }
     return key;
@@ -16,7 +22,7 @@ export const hashDeviceToken = (token) =>
 
 export const encryptDeviceToken = (token) => {
     const iv = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', getEncryptionKey(), iv);
+    const cipher = createCipheriv('aes-256-gcm', decodeDeviceTokenEncryptionKey(), iv);
     const ciphertext = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()]);
     return {
         tokenHash: hashDeviceToken(token),
@@ -29,7 +35,7 @@ export const encryptDeviceToken = (token) => {
 export const decryptDeviceToken = (record) => {
     const decipher = createDecipheriv(
         'aes-256-gcm',
-        getEncryptionKey(),
+        decodeDeviceTokenEncryptionKey(),
         Buffer.from(record.tokenIv, 'base64')
     );
     decipher.setAuthTag(Buffer.from(record.tokenAuthTag, 'base64'));
@@ -38,4 +44,3 @@ export const decryptDeviceToken = (record) => {
         decipher.final(),
     ]).toString('utf8');
 };
-

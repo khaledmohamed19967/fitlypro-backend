@@ -155,6 +155,22 @@ const config = {
         ),
     },
 
+    notifications: {
+        cronSecret: process.env.CRON_SECRET?.trim() || null,
+        clientPushDeliveryEnabled:
+            String(process.env.CLIENT_PUSH_DELIVERY_ENABLED || '')
+                .trim()
+                .toLowerCase() === 'true',
+        outboxBatchSize: readPositiveInteger(
+            process.env.NOTIFICATION_OUTBOX_BATCH_SIZE,
+            25
+        ),
+        outboxDrainTimeBudgetMs: readPositiveInteger(
+            process.env.NOTIFICATION_OUTBOX_DRAIN_BUDGET_MS,
+            20 * 1000
+        ),
+    },
+
     contact: {
         ipHashSalt:
             process.env.CONTACT_IP_HASH_SALT ||

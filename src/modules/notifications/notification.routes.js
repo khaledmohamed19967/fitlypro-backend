@@ -4,6 +4,7 @@ import { validate } from '../../middlewares/validate.js';
 import {
     listDevices,
     registerDevice,
+    runScheduledNotifications,
     sendTestNotification,
     unregisterDevice,
 } from './notification.controller.js';
@@ -13,11 +14,14 @@ import {
 } from './notification.validator.js';
 
 const router = express.Router();
-router.use(protect);
-router.get('/devices', listDevices);
-router.post('/devices', validate(validateRegisterDevice), registerDevice);
-router.delete('/devices', validate(validateUnregisterDevice), unregisterDevice);
-router.post('/test', sendTestNotification);
+
+router.get('/devices', protect, listDevices);
+router.post('/devices', protect, validate(validateRegisterDevice), registerDevice);
+router.delete('/devices', protect, validate(validateUnregisterDevice), unregisterDevice);
+router.post('/test', protect, sendTestNotification);
+
+export const notificationJobRoutes = express.Router();
+notificationJobRoutes.get('/run', runScheduledNotifications);
+notificationJobRoutes.post('/run', runScheduledNotifications);
 
 export default router;
-

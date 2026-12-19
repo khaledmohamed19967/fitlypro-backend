@@ -34,7 +34,7 @@ test('Firebase Admin safely remains unavailable when credentials are missing', (
         [
             '--input-type=module',
             '-e',
-            "import assert from 'node:assert/strict'; import { getFirebaseMessaging } from './src/integrations/firebase/admin.js'; assert.equal(getFirebaseMessaging(), null);",
+            "import assert from 'node:assert/strict'; import { getFirebaseMessaging } from './src/integrations/firebase/admin.js'; assert.throws(() => getFirebaseMessaging(), (error) => error?.statusCode === 503);",
         ],
         {
             cwd: process.cwd(),

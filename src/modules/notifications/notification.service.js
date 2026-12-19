@@ -94,8 +94,9 @@ export const registerDeviceToken = async (userId, { token, platform, userAgent }
         $set: {
             user: userId,
             ...protectedToken,
-            platform,
+            platform: platform || 'unknown',
             userAgent: userAgent?.slice(0, 512) || null,
+            lastUsedAt: now,
             lastRegisteredAt: now,
             lastSeenAt: now,
         },
@@ -122,11 +123,12 @@ export const unregisterDeviceToken = (userId, token) =>
 
 export const getDeviceStatus = async (userId) => {
     const devices = await DeviceToken.find({ user: userId })
-        .select('platform lastRegisteredAt lastSeenAt')
-        .sort({ lastSeenAt: -1 })
+        .select('platform lastUsedAt lastRegisteredAt lastSeenAt')
+        .sort({ lastUsedAt: -1 })
         .lean();
-    return devices.map(({ platform, lastRegisteredAt, lastSeenAt }) => ({
+    return devices.map(({ platform, lastUsedAt, lastRegisteredAt, lastSeenAt }) => ({
         platform,
+        lastUsedAt,
         lastRegisteredAt,
         lastSeenAt,
     }));

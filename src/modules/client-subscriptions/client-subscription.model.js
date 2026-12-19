@@ -104,6 +104,11 @@ clientSubscriptionSchema.index(
     }
 );
 
+clientSubscriptionSchema.index(
+    { status: 1, _id: 1 },
+    { name: 'client_subscription_status_id' }
+);
+
 const ClientSubscription = mongoose.model(
     'ClientSubscription',
     clientSubscriptionSchema

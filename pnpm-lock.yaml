@@ -30,7 +30,7 @@ importers:
         specifier: ^5.2.1
         version: 5.2.1
       firebase-admin:
-        specifier: ^14.5.1
+        specifier: ^14.7.0
         version: 14.7.0
       helmet:
         specifier: ^7.2.0

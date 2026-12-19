@@ -16,6 +16,10 @@ import nutritionPlanAssignmentService from '../nutrition-plan-assignments/nutrit
 import clientSubscriptionService from '../client-subscriptions/client-subscription.service.js';
 import ClientSubscription from '../client-subscriptions/client-subscription.model.js';
 import {
+    cancelPendingSubscriptionJobs,
+    syncSubscriptionSchedule,
+} from '../notifications/notification.subscription-schedule.service.js';
+import {
     enrichClientPublicProfileWithInjuryAreas,
     validateHealthOptionIdsForCategory,
 } from '../health-reference/health-reference.helpers.js';
@@ -189,6 +193,7 @@ const applyAllowlistedUserUpdates = (client, patch, allowedKeys) => {
  * @param {import('mongoose').Types.ObjectId|string} trainerId
  */
 const rollbackNewlyCreatedClient = async (clientId, trainerId) => {
+    await cancelPendingSubscriptionJobs({ clientId });
     await ClientSubscription.deleteMany({ clientId, trainerId });
     await NutritionProfile.deleteMany({ clientId });
     await User.findByIdAndDelete(clientId);
@@ -793,11 +798,75 @@ const reactivateClient = async (clientId, trainerId) => {
         return enrichClientPublicProfileWithInjuryAreas(profile);
     }
 
-    client.isActive = true;
-    await client.save();
+    let topologyType;
+    try {
+        topologyType = mongoose.connection.getClient()?.topology?.description?.type;
+    } catch {
+        topologyType = null;
+    }
+    if (!['ReplicaSetWithPrimary', 'Sharded'].includes(topologyType)) {
+        throw new ApiError(503, 'Client reactivation requires MongoDB transactions');
+    }
 
-    await client.populate('trainer', 'firstName lastName email');
-    const profile = client.getPublicProfile();
+    let session;
+    try {
+        session = await mongoose.startSession();
+        await session.withTransaction(async () => {
+            const current = await User.findOne({
+                _id: clientId,
+                role: 'client',
+                trainer: trainerId,
+            }).session(session);
+            if (!current) {
+                throw new ApiError(404, 'Client not found');
+            }
+            if (!current.isActive) {
+                const updated = await User.updateOne(
+                    { _id: clientId, role: 'client', trainer: trainerId, isActive: false },
+                    { $set: { isActive: true } },
+                    { session }
+                );
+                if (updated.modifiedCount === 0) {
+                    throw new ApiError(500, 'Failed to reactivate client');
+                }
+            }
+
+            const activeSubscription = await ClientSubscription.findOne({
+                clientId,
+                trainerId,
+                status: 'active',
+            }).session(session);
+            if (activeSubscription) {
+                await syncSubscriptionSchedule(activeSubscription, { session });
+            }
+        });
+    } catch (error) {
+        if (error instanceof ApiError) {
+            throw error;
+        }
+        throw new ApiError(
+            500,
+            'Client reactivated schedule could not be restored',
+            [
+                {
+                    field: 'clientId',
+                    message:
+                        'Reactivation was rolled back because the notification schedule could not be synchronized',
+                    code: 'CLIENT_REACTIVATION_SCHEDULE_SYNC_FAILED',
+                },
+            ]
+        );
+    } finally {
+        try {
+            await session?.endSession();
+        } catch {
+            // Do not replace the API result with driver cleanup details.
+        }
+    }
+
+    const refreshed = await User.findById(clientId);
+    await refreshed.populate('trainer', 'firstName lastName email');
+    const profile = refreshed.getPublicProfile();
     return enrichClientPublicProfileWithInjuryAreas(profile);
 };
 

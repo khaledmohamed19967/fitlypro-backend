@@ -17,8 +17,10 @@ import healthReferenceRoutes from '../modules/health-reference/health-reference.
 import coachDashboardRoutes from '../modules/coach-dashboard/coach-dashboard.routes.js';
 import contactRoutes from '../modules/contact/contact.routes.js';
 import superAdminRoutes from '../modules/super-admin/super-admin.routes.js';
-import notificationRoutes from '../modules/notifications/notification.routes.js';
 import clientFolderRoutes from '../modules/client-files/client-folder.routes.js';
+import notificationRoutes, {
+    notificationJobRoutes,
+} from '../modules/notifications/notification.routes.js';
 
 const router = express.Router();
 
@@ -56,6 +58,7 @@ router.use('/nutrition-plans', nutritionPlanRoutes);
 router.use('/plan-exports', planExportRoutes);
 router.use('/contact', contactRoutes);
 router.use('/notifications', notificationRoutes);
+router.use('/internal/notifications', notificationJobRoutes);
 
 // Add more module routes here
 
