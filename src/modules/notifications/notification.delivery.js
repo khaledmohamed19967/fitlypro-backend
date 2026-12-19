@@ -84,7 +84,7 @@ export const deliverToRecipient = async (recipientUserId, payload) => {
             successCount += 1;
             await DeviceToken.updateOne(
                 { _id: record._id },
-                { $set: { lastUsedAt: new Date() } }
+                { $set: { lastUsedAt: new Date(), lastSeenAt: new Date() } }
             );
         } catch (error) {
             failureCount += 1;

@@ -5,6 +5,7 @@ import {
     listDevices,
     registerDevice,
     runScheduledNotifications,
+    sendTestNotification,
     unregisterDevice,
 } from './notification.controller.js';
 import {
@@ -17,6 +18,7 @@ const router = express.Router();
 router.get('/devices', protect, listDevices);
 router.post('/devices', protect, validate(validateRegisterDevice), registerDevice);
 router.delete('/devices', protect, validate(validateUnregisterDevice), unregisterDevice);
+router.post('/test', protect, sendTestNotification);
 
 export const notificationJobRoutes = express.Router();
 notificationJobRoutes.get('/run', runScheduledNotifications);

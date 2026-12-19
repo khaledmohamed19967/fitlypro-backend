@@ -11,7 +11,7 @@ const toPublicDevice = (device) => ({
     lastUsedAt: device.lastUsedAt,
 });
 
-export const registerDeviceToken = async (userId, { token, platform }) => {
+export const registerDeviceToken = async (userId, { token, platform, userAgent }) => {
     const now = new Date();
     const protectedToken = encryptDeviceToken(token);
     const update = {
@@ -19,7 +19,10 @@ export const registerDeviceToken = async (userId, { token, platform }) => {
             user: userId,
             ...protectedToken,
             platform: platform || 'unknown',
+            userAgent: userAgent?.slice(0, 512) || null,
             lastUsedAt: now,
+            lastRegisteredAt: now,
+            lastSeenAt: now,
         },
         $setOnInsert: { createdAt: now },
     };

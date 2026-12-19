@@ -113,6 +113,14 @@ const config = {
             : 'support@fitlyflow.com',
     },
 
+    firebase: {
+        projectId: process.env.FIREBASE_PROJECT_ID?.trim() || null,
+        clientEmail: process.env.FIREBASE_CLIENT_EMAIL?.trim() || null,
+        privateKey: process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n') || null,
+        serviceAccountJson: process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() || null,
+        deviceTokenEncryptionKey: process.env.FCM_TOKEN_ENCRYPTION_KEY?.trim() || null,
+    },
+
     // Optional Cloudflare R2 storage integration (credentials remain server-side).
     r2: {
         accountId: process.env.R2_ACCOUNT_ID?.trim() || null,
@@ -145,11 +153,6 @@ const config = {
             readPositiveInteger(process.env.CLIENT_FILES_DELETION_BATCH_SIZE, 5),
             10
         ),
-    },
-
-    firebase: {
-        serviceAccountJson: process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() || null,
-        deviceTokenEncryptionKey: process.env.FCM_TOKEN_ENCRYPTION_KEY?.trim() || null,
     },
 
     notifications: {

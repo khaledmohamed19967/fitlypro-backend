@@ -10,28 +10,38 @@ let testMessaging = null;
 
 const readServiceAccount = () => {
     const raw = config.firebase.serviceAccountJson;
-    if (!raw) return null;
+    if (raw) {
+        let parsed;
+        try {
+            parsed = JSON.parse(raw);
+        } catch {
+            throw new ApiError(503, 'Firebase service account JSON is invalid');
+        }
 
-    let parsed;
-    try {
-        parsed = JSON.parse(raw);
-    } catch {
-        throw new ApiError(503, 'Firebase service account JSON is invalid');
+        if (
+            !parsed ||
+            typeof parsed.project_id !== 'string' ||
+            !parsed.project_id.trim() ||
+            typeof parsed.client_email !== 'string' ||
+            !parsed.client_email.trim() ||
+            typeof parsed.private_key !== 'string' ||
+            !parsed.private_key.trim()
+        ) {
+            throw new ApiError(503, 'Firebase service account is incomplete');
+        }
+
+        return parsed;
     }
 
-    if (
-        !parsed ||
-        typeof parsed.project_id !== 'string' ||
-        !parsed.project_id.trim() ||
-        typeof parsed.client_email !== 'string' ||
-        !parsed.client_email.trim() ||
-        typeof parsed.private_key !== 'string' ||
-        !parsed.private_key.trim()
-    ) {
-        throw new ApiError(503, 'Firebase service account is incomplete');
+    if (config.firebase.projectId && config.firebase.clientEmail && config.firebase.privateKey) {
+        return {
+            projectId: config.firebase.projectId,
+            clientEmail: config.firebase.clientEmail,
+            privateKey: config.firebase.privateKey,
+        };
     }
 
-    return parsed;
+    return null;
 };
 
 export const isFirebaseConfigured = () => {
@@ -62,7 +72,7 @@ export const getFirebaseMessaging = () => {
         initializeApp(
             {
                 credential: cert(serviceAccount),
-                projectId: serviceAccount.project_id,
+                projectId: serviceAccount.project_id || serviceAccount.projectId,
             },
             APP_NAME
         );
