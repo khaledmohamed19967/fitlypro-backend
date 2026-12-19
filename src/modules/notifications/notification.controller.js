@@ -1,7 +1,10 @@
 import { ApiError } from '../../utils/ApiError.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
-import { isFirebaseConfigured } from '../../integrations/firebase/admin.js';
+import {
+    inspectFirebaseConfiguration,
+    isFirebaseConfigured,
+} from '../../integrations/firebase/admin.js';
 import {
     listDeviceTokens,
     registerDeviceToken,
@@ -52,6 +55,26 @@ export const runScheduledNotifications = asyncHandler(async (req, res) => {
         throw new ApiError(500, 'Notification jobs failed');
     }
     res.status(200).json(new ApiResponse(200, result, 'Notification jobs processed'));
+});
+
+const requireNotificationCronAuth = (req) => {
+    const auth = resolveNotificationCronAuth();
+    if (auth.status !== 'ok') {
+        throw new ApiError(503, 'Notification scheduler is not configured');
+    }
+
+    const provided = readCronCredential(req);
+    if (!provided || !cronSecretsMatch(provided, auth.secret)) {
+        throw new ApiError(401, 'Not authorized to run notification jobs');
+    }
+};
+
+// Temporary internal diagnostic. Cron-authenticated. Does not send FCM or run the worker.
+export const inspectFirebaseConfig = asyncHandler(async (req, res) => {
+    requireNotificationCronAuth(req);
+    res.status(200).json(
+        new ApiResponse(200, inspectFirebaseConfiguration(), 'Firebase configuration inspected')
+    );
 });
 
 // Diagnostic send to the authenticated user's own devices. Unavailable in production.
