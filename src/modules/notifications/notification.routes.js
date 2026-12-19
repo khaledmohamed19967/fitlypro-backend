@@ -7,6 +7,7 @@ import {
     registerDevice,
     runScheduledNotifications,
     sendTestNotification,
+    sendTrainerFcmSmokeTest,
     unregisterDevice,
 } from './notification.controller.js';
 import {
@@ -25,5 +26,6 @@ export const notificationJobRoutes = express.Router();
 notificationJobRoutes.get('/run', runScheduledNotifications);
 notificationJobRoutes.post('/run', runScheduledNotifications);
 notificationJobRoutes.get('/firebase-config', inspectFirebaseConfig);
+notificationJobRoutes.post('/fcm-smoke-test', sendTrainerFcmSmokeTest);
 
 export default router;

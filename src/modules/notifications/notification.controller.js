@@ -17,6 +17,7 @@ import {
     resolveNotificationCronAuth,
 } from './notification.cron-auth.js';
 import { runNotificationJobs } from './notification.scheduler.js';
+import { sendHardcodedTrainerFcmSmokeTest } from './notification.fcm-smoke.service.js';
 
 export const registerDevice = asyncHandler(async (req, res) => {
     await registerDeviceToken(req.user._id, {
@@ -75,6 +76,13 @@ export const inspectFirebaseConfig = asyncHandler(async (req, res) => {
     res.status(200).json(
         new ApiResponse(200, inspectFirebaseConfiguration(), 'Firebase configuration inspected')
     );
+});
+
+// Temporary internal FCM smoke test. Cron-authenticated. Recipient is hardcoded.
+export const sendTrainerFcmSmokeTest = asyncHandler(async (req, res) => {
+    requireNotificationCronAuth(req);
+    const result = await sendHardcodedTrainerFcmSmokeTest();
+    res.status(200).json(new ApiResponse(200, result, 'FCM smoke test processed'));
 });
 
 // Diagnostic send to the authenticated user's own devices. Unavailable in production.
