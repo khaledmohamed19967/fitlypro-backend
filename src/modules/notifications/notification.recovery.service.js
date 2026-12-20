@@ -7,6 +7,7 @@ import {
     enqueueRegistrationSubmitted,
     registrationIdempotencyKey,
 } from './notification.outbox.service.js';
+import { persistTrainerInboxNotification } from './notification.persist.service.js';
 import {
     NOTIFICATION_TYPES,
     REGISTRATION_RECOVERY_CURSOR_KEY,
@@ -126,6 +127,12 @@ export const recoverMissingRegistrationNotifications = async ({
                 const key = registrationIdempotencyKey(request._id);
                 if (existingKeys.has(key) || existingRequestIds.has(String(request._id))) {
                     summary.existing += 1;
+                    await persistTrainerInboxNotification({
+                        type: NOTIFICATION_TYPES.REGISTRATION_SUBMITTED,
+                        recipientUserId: request.trainerId,
+                        registrationRequestId: request._id,
+                        dedupeKey: key,
+                    });
                 } else {
                     const ownsLease = await holdsCursorLease(
                         NotificationRecoveryCursor,

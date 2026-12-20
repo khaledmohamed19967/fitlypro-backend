@@ -18,6 +18,12 @@ import {
 } from './notification.cron-auth.js';
 import { runNotificationJobs } from './notification.scheduler.js';
 import { sendHardcodedTrainerFcmSmokeTest } from './notification.fcm-smoke.service.js';
+import {
+    countUnreadNotifications,
+    listTrainerNotifications,
+    markAllTrainerNotificationsRead,
+    markTrainerNotificationRead,
+} from './notification.inbox.service.js';
 
 export const registerDevice = asyncHandler(async (req, res) => {
     await registerDeviceToken(req.user._id, {
@@ -38,6 +44,28 @@ export const unregisterDevice = asyncHandler(async (req, res) => {
 export const listDevices = asyncHandler(async (req, res) => {
     const devices = await listDeviceTokens(req.user._id);
     res.status(200).json(new ApiResponse(200, devices, 'Devices retrieved'));
+});
+
+export const listNotifications = asyncHandler(async (req, res) => {
+    const result = await listTrainerNotifications(req.user._id, req.query);
+    res.status(200).json(new ApiResponse(200, result, 'Notifications retrieved'));
+});
+
+export const getUnreadNotificationCount = asyncHandler(async (req, res) => {
+    const unreadCount = await countUnreadNotifications(req.user._id);
+    res.status(200).json(
+        new ApiResponse(200, { unreadCount }, 'Unread notification count retrieved')
+    );
+});
+
+export const markNotificationRead = asyncHandler(async (req, res) => {
+    const result = await markTrainerNotificationRead(req.user._id, req.params.id);
+    res.status(200).json(new ApiResponse(200, result, 'Notification marked as read'));
+});
+
+export const markAllNotificationsRead = asyncHandler(async (req, res) => {
+    const result = await markAllTrainerNotificationsRead(req.user._id);
+    res.status(200).json(new ApiResponse(200, result, 'Notifications marked as read'));
 });
 
 export const runScheduledNotifications = asyncHandler(async (req, res) => {

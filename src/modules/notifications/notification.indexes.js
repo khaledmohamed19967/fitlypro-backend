@@ -4,6 +4,7 @@ import NotificationSchedulerLock from './notification-scheduler-lock.model.js';
 import NotificationRecoveryCursor from './notification-recovery-cursor.model.js';
 import NotificationSubscriptionCursor from './notification-subscription-cursor.model.js';
 import NotificationScheduledSubscription from './notification-scheduled-subscription.model.js';
+import Notification from './notification.model.js';
 import ClientSubscription from '../client-subscriptions/client-subscription.model.js';
 
 export const NOTIFICATION_INDEXES = Object.freeze([
@@ -98,6 +99,22 @@ export const NOTIFICATION_INDEXES = Object.freeze([
         collection: () => NotificationOutbox.collection.collectionName,
         keys: { status: 1, claimedAt: 1 },
         options: { name: 'notification_outbox_stale_processing' },
+    },
+    {
+        collection: () => Notification.collection.collectionName,
+        keys: { recipientUserId: 1, dedupeKey: 1 },
+        options: { unique: true, name: 'notification_recipient_dedupe_unique' },
+        duplicateFields: ['recipientUserId', 'dedupeKey'],
+    },
+    {
+        collection: () => Notification.collection.collectionName,
+        keys: { recipientUserId: 1, createdAt: -1 },
+        options: { name: 'notification_recipient_created' },
+    },
+    {
+        collection: () => Notification.collection.collectionName,
+        keys: { recipientUserId: 1, readAt: 1, createdAt: -1 },
+        options: { name: 'notification_recipient_read_created' },
     },
 ]);
 

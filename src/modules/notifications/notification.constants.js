@@ -10,6 +10,16 @@ export const RECIPIENT_ROLES = Object.freeze({
     CLIENT: 'client',
 });
 
+export const NOTIFICATION_ENTITY_TYPES = Object.freeze({
+    REGISTRATION_REQUEST: 'registration_request',
+    CLIENT: 'client',
+});
+
+export const NOTIFICATION_INBOX_ACTION_URL = '/trainer/clients';
+export const NOTIFICATION_LIST_DEFAULT_PAGE = 1;
+export const NOTIFICATION_LIST_DEFAULT_LIMIT = 20;
+export const NOTIFICATION_LIST_MAX_LIMIT = 50;
+
 export const OUTBOX_STATUSES = Object.freeze({
     PENDING: 'pending',
     PROCESSING: 'processing',

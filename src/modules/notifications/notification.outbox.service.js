@@ -5,6 +5,7 @@ import User from '../users/user.model.js';
 import ClientSubscription from '../client-subscriptions/client-subscription.model.js';
 import ClientRegistrationRequest from '../client-registration-requests/client-registration-request.model.js';
 import NotificationOutbox from './notification-outbox.model.js';
+import { persistTrainerInboxNotification } from './notification.persist.service.js';
 import { deliverToRecipient } from './notification.delivery.js';
 import {
     CLIENT_DELIVERY_HOLD_MS,
@@ -72,8 +73,9 @@ export const enqueueRegistrationSubmitted = async (request) => {
     if (!request?._id || !request.trainerId) return false;
     if (request.approvalStatus && request.approvalStatus !== 'pending') return false;
 
-    return insertOutbox({
-        idempotencyKey: registrationIdempotencyKey(request._id),
+    const dedupeKey = registrationIdempotencyKey(request._id);
+    const created = await insertOutbox({
+        idempotencyKey: dedupeKey,
         type: NOTIFICATION_TYPES.REGISTRATION_SUBMITTED,
         recipientUserId: request.trainerId,
         recipientRole: RECIPIENT_ROLES.TRAINER,
@@ -81,6 +83,13 @@ export const enqueueRegistrationSubmitted = async (request) => {
         status: OUTBOX_STATUSES.PENDING,
         nextRetryAt: new Date(),
     });
+    await persistTrainerInboxNotification({
+        type: NOTIFICATION_TYPES.REGISTRATION_SUBMITTED,
+        recipientUserId: request.trainerId,
+        registrationRequestId: request._id,
+        dedupeKey,
+    });
+    return created;
 };
 
 export const registrationIdempotencyKey = (requestId) =>
@@ -105,14 +114,36 @@ export const enqueueSubscriptionNotification = async ({
         }).select('_id');
         if (session) legacyQuery = legacyQuery.session(session);
         const legacy = await legacyQuery.lean();
-        if (legacy) return false;
+        if (legacy) {
+            await persistTrainerInboxNotification({
+                type,
+                recipientUserId: trainerId,
+                clientId,
+                subscriptionId,
+                dedupeKey: subscriptionIdempotencyKey(clientId, type, utcDate),
+                session,
+                now,
+            });
+            return false;
+        }
     }
     const identity = subscriptionId || clientId;
     const idempotencyKey = subscriptionIdempotencyKey(identity, type, utcDate);
     let existingQuery = NotificationOutbox.findOne({ idempotencyKey }).select('_id');
     if (session) existingQuery = existingQuery.session(session);
-    if (await existingQuery.lean()) return false;
-    return insertOutbox(
+    if (await existingQuery.lean()) {
+        await persistTrainerInboxNotification({
+            type,
+            recipientUserId: trainerId,
+            clientId,
+            subscriptionId,
+            dedupeKey: idempotencyKey,
+            session,
+            now,
+        });
+        return false;
+    }
+    const created = await insertOutbox(
         {
             idempotencyKey,
             type,
@@ -127,6 +158,16 @@ export const enqueueSubscriptionNotification = async ({
         },
         session
     );
+    await persistTrainerInboxNotification({
+        type,
+        recipientUserId: trainerId,
+        clientId,
+        subscriptionId,
+        dedupeKey: idempotencyKey,
+        session,
+        now,
+    });
+    return created;
 };
 
 const claimFilter = (now, excludedIds) => {
