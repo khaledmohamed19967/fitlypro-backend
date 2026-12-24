@@ -2,6 +2,10 @@ import clientService from './client.service.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
 import { ApiError } from '../../utils/ApiError.js';
+import {
+    applyLocaleResponseHeaders,
+    getRequestLocale,
+} from '../health-reference/health-reference.locale.js';
 import { AVATAR_UPLOAD_SCOPES } from '../avatars/avatar-upload.constants.js';
 import {
     confirmAvatarUpload,
@@ -22,8 +26,10 @@ export const createClient = asyncHandler(async (req, res) => {
     // req.user is set by auth middleware
     const trainerId = req.user.id;
 
-    const client = await clientService.createClient(req.body, trainerId);
+    const locale = getRequestLocale(req);
+    const client = await clientService.createClient(req.body, trainerId, locale);
 
+    applyLocaleResponseHeaders(res, locale);
     res.status(201).json(
         new ApiResponse(201, client, 'Client created successfully')
     );
@@ -104,8 +110,10 @@ export const getClientById = asyncHandler(async (req, res) => {
     const trainerId = req.user.id;
     const clientId = req.params.id;
 
-    const client = await clientService.getClientById(clientId, trainerId);
+    const locale = getRequestLocale(req);
+    const client = await clientService.getClientById(clientId, trainerId, locale);
 
+    applyLocaleResponseHeaders(res, locale);
     res.status(200).json(
         new ApiResponse(200, client, 'Client retrieved successfully')
     );
@@ -120,12 +128,15 @@ export const updateClient = asyncHandler(async (req, res) => {
     const trainerId = req.user.id;
     const clientId = req.params.id;
 
+    const locale = getRequestLocale(req);
     const client = await clientService.updateClient(
         clientId,
         req.body,
-        trainerId
+        trainerId,
+        locale
     );
 
+    applyLocaleResponseHeaders(res, locale);
     res.status(200).json(
         new ApiResponse(200, client, 'Client updated successfully')
     );
@@ -140,12 +151,15 @@ export const updateClientPlan = asyncHandler(async (req, res) => {
     const trainerId = req.user.id;
     const clientId = req.params.id;
 
+    const locale = getRequestLocale(req);
     const client = await clientService.updateClientPlan(
         clientId,
         req.body,
-        trainerId
+        trainerId,
+        locale
     );
 
+    applyLocaleResponseHeaders(res, locale);
     res.status(200).json(
         new ApiResponse(200, client, 'Client plan updated successfully')
     );
@@ -176,8 +190,10 @@ export const reactivateClient = asyncHandler(async (req, res) => {
     const trainerId = req.user.id;
     const clientId = req.params.id;
 
-    const client = await clientService.reactivateClient(clientId, trainerId);
+    const locale = getRequestLocale(req);
+    const client = await clientService.reactivateClient(clientId, trainerId, locale);
 
+    applyLocaleResponseHeaders(res, locale);
     res.status(200).json(
         new ApiResponse(200, client, 'Client reactivated successfully')
     );

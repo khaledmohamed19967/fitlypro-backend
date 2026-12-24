@@ -1,6 +1,10 @@
 import clientRegistrationRequestService from './client-registration-request.service.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
+import {
+    applyLocaleResponseHeaders,
+    getRequestLocale,
+} from '../health-reference/health-reference.locale.js';
 
 /**
  * @desc    List registration requests for the authenticated trainer
@@ -21,8 +25,14 @@ export const listRegistrationRequests = asyncHandler(async (req, res) => {
  * @access  Private (owning trainer)
  */
 export const getRegistrationRequestById = asyncHandler(async (req, res) => {
-    const result = await clientRegistrationRequestService.getById(req.params.id, req.user.id);
+    const locale = getRequestLocale(req);
+    const result = await clientRegistrationRequestService.getById(
+        req.params.id,
+        req.user.id,
+        locale
+    );
 
+    applyLocaleResponseHeaders(res, locale);
     res.status(200).json(
         new ApiResponse(200, result, 'Registration request retrieved successfully')
     );

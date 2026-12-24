@@ -45,7 +45,7 @@ const validateNutritionProfileOptionIds = async (body, existingProfile) => {
  * @param {string} clientId
  * @param {string} trainerId
  */
-const getNutritionProfile = async (clientId, trainerId) => {
+const getNutritionProfile = async (clientId, trainerId, locale) => {
     await loadAccessibleClientDocument(clientId, trainerId);
 
     const profile = await NutritionProfile.findOne({ clientId });
@@ -54,7 +54,7 @@ const getNutritionProfile = async (clientId, trainerId) => {
     }
 
     const mapped = mapNutritionProfileToPublic(profile);
-    return enrichNutritionProfilePublic(mapped);
+    return enrichNutritionProfilePublic(mapped, locale);
 };
 
 /**
@@ -64,7 +64,7 @@ const getNutritionProfile = async (clientId, trainerId) => {
  * @param {object} body
  * @param {string} trainerId
  */
-const upsertNutritionProfile = async (clientId, body, trainerId) => {
+const upsertNutritionProfile = async (clientId, body, trainerId, locale) => {
     const client = await loadAccessibleClientDocument(clientId, trainerId);
 
     let profile = await NutritionProfile.findOne({ clientId: client._id });
@@ -95,7 +95,7 @@ const upsertNutritionProfile = async (clientId, body, trainerId) => {
 
     await profile.save();
     const mapped = mapNutritionProfileToPublic(profile);
-    return enrichNutritionProfilePublic(mapped);
+    return enrichNutritionProfilePublic(mapped, locale);
 };
 
 /**
@@ -105,7 +105,7 @@ const upsertNutritionProfile = async (clientId, body, trainerId) => {
  * @param {string} trainerId
  * @param {object} body
  */
-const createNutritionProfileForNewClient = async (clientId, trainerId, body) => {
+const createNutritionProfileForNewClient = async (clientId, trainerId, body, locale) => {
     await validateNutritionProfileOptionIds(body, null);
     const payload = normalizeProfilePayload(body);
 
@@ -125,7 +125,7 @@ const createNutritionProfileForNewClient = async (clientId, trainerId, body) => 
     });
 
     const mapped = mapNutritionProfileToPublic(profile);
-    return enrichNutritionProfilePublic(mapped);
+    return enrichNutritionProfilePublic(mapped, locale);
 };
 
 export default {

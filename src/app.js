@@ -7,6 +7,7 @@ import config from './config/index.js';
 import routes from './routes/index.js';
 import { errorHandler, notFoundHandler } from './middlewares/errorHandler.js';
 import { redactSensitiveUrl } from './utils/urlRedaction.js';
+import { attachRequestLocale } from './modules/health-reference/health-reference.locale.js';
 
 const app = express();
 
@@ -40,6 +41,7 @@ if (config.env === 'development') {
  */
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(attachRequestLocale);
 
 /**
  * API Routes

@@ -26,4 +26,5 @@ export const validateListHealthReferenceOptionsQuery = Joi.object({
             'any.only': 'Invalid health reference category',
         }),
     includeInactive: Joi.boolean().optional(),
+    language: Joi.string().trim().max(16).optional(),
 });

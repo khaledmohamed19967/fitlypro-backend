@@ -63,7 +63,7 @@ const normalizeOptionalStringField = (value) => {
     return value;
 };
 
-const buildClientResponse = async (client, clientId, trainerId) => {
+const buildClientResponse = async (client, clientId, trainerId, locale) => {
     await client.populate('trainer', 'firstName lastName email');
     const avatarKey =
         client.avatarKey !== undefined
@@ -71,11 +71,12 @@ const buildClientResponse = async (client, clientId, trainerId) => {
             : (await User.findById(client._id).select('+avatarKey').lean())
                   ?.avatarKey ?? null;
     const profile = client.getPublicProfile();
-    const withInjuries = await enrichClientPublicProfileWithInjuryAreas(profile);
+    const withInjuries = await enrichClientPublicProfileWithInjuryAreas(profile, locale);
     const withNutrition = await enrichClientWithNutritionRestrictionIds(
         withInjuries,
         clientId ?? client._id?.toString(),
-        trainerId
+        trainerId,
+        locale
     );
     return attachSignedAvatarToProfile(withNutrition, avatarKey);
 };
@@ -89,7 +90,8 @@ const buildClientResponse = async (client, clientId, trainerId) => {
 const enrichClientWithNutritionRestrictionIds = async (
     publicProfile,
     clientId,
-    trainerId
+    trainerId,
+    locale
 ) => {
     if (!clientId || !trainerId) {
         return publicProfile;
@@ -98,7 +100,8 @@ const enrichClientWithNutritionRestrictionIds = async (
     try {
         const nutrition = await nutritionProfileService.getNutritionProfile(
             clientId,
-            trainerId
+            trainerId,
+            locale
         );
         if (!nutrition) {
             return publicProfile;
@@ -267,7 +270,7 @@ const applyNutritionRestrictionUpdates = async (
  * Optional packageDuration creates a ClientSubscription via Subscription Service
  * (dates + User snapshot sync). Does not write package fields directly.
  */
-const createClient = async (clientData, trainerId) => {
+const createClient = async (clientData, trainerId, locale) => {
     const {
         allergyOptionIds,
         dietaryRestrictionOptionIds,
@@ -473,7 +476,7 @@ const createClient = async (clientData, trainerId) => {
     const refreshed = await User.findById(client._id).select('+avatarKey');
     await refreshed.populate('trainer', 'firstName lastName email');
     const profile = refreshed.getPublicProfile();
-    const withInjuries = await enrichClientPublicProfileWithInjuryAreas(profile);
+    const withInjuries = await enrichClientPublicProfileWithInjuryAreas(profile, locale);
     return attachSignedAvatarToProfile(withInjuries, refreshed.avatarKey);
 };
 
@@ -635,7 +638,7 @@ const getClientsByTrainer = async (trainerId, scopeQuery, pagination = {}) => {
 /**
  * Get client by ID
  */
-const getClientById = async (clientId, trainerId = null) => {
+const getClientById = async (clientId, trainerId = null, locale) => {
     const client = await User.findOne({
         _id: clientId,
         role: 'client',
@@ -657,11 +660,12 @@ const getClientById = async (clientId, trainerId = null) => {
     }
 
     const profile = client.getPublicProfile();
-    const withInjuries = await enrichClientPublicProfileWithInjuryAreas(profile);
+    const withInjuries = await enrichClientPublicProfileWithInjuryAreas(profile, locale);
     const withNutrition = await enrichClientWithNutritionRestrictionIds(
         withInjuries,
         clientId,
-        trainerId
+        trainerId,
+        locale
     );
     const enriched = await attachSignedAvatarToProfile(
         withNutrition,
@@ -695,7 +699,7 @@ const getClientById = async (clientId, trainerId = null) => {
  * Update client profile (personal, fitness, health, allergies/dietary restrictions).
  * Coaching subscription snapshot fields are not writable here.
  */
-const updateClient = async (clientId, updateData, trainerId = null) => {
+const updateClient = async (clientId, updateData, trainerId = null, locale) => {
     const client = await loadClientForCoachMutation(clientId, trainerId);
 
     await applyInjuryUpdates(client, updateData);
@@ -738,20 +742,20 @@ const updateClient = async (clientId, updateData, trainerId = null) => {
         updateData
     );
 
-    return buildClientResponse(client, clientId, trainerId);
+    return buildClientResponse(client, clientId, trainerId, locale);
 };
 
 /**
  * Update fitness / non-subscription program fields (BFF PUT /clients/:id/plan).
  * Does not create or mutate ClientSubscription / User package snapshot.
  */
-const updateClientPlan = async (clientId, updateData, trainerId = null) => {
+const updateClientPlan = async (clientId, updateData, trainerId = null, locale) => {
     const client = await loadClientForCoachMutation(clientId, trainerId);
 
     applyAllowlistedUserUpdates(client, updateData, CLIENT_PLAN_UPDATE_FIELDS);
     await client.save();
 
-    return buildClientResponse(client, clientId, trainerId);
+    return buildClientResponse(client, clientId, trainerId, locale);
 };
 
 /**
@@ -790,12 +794,12 @@ const deleteClient = async (clientId, trainerId = null) => {
 /**
  * Reactivate a previously deactivated client (same user document; no assignment restore).
  */
-const reactivateClient = async (clientId, trainerId) => {
+const reactivateClient = async (clientId, trainerId, locale) => {
     const client = await loadClientForCoachMutation(clientId, trainerId);
 
     if (client.isActive) {
         const profile = client.getPublicProfile();
-        return enrichClientPublicProfileWithInjuryAreas(profile);
+        return enrichClientPublicProfileWithInjuryAreas(profile, locale);
     }
 
     let topologyType;
@@ -867,7 +871,7 @@ const reactivateClient = async (clientId, trainerId) => {
     const refreshed = await User.findById(clientId);
     await refreshed.populate('trainer', 'firstName lastName email');
     const profile = refreshed.getPublicProfile();
-    return enrichClientPublicProfileWithInjuryAreas(profile);
+    return enrichClientPublicProfileWithInjuryAreas(profile, locale);
 };
 
 /**

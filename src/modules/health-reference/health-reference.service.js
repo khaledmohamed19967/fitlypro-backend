@@ -1,11 +1,12 @@
 import HealthReferenceOption from './health-reference.model.js';
 import { mapHealthReferenceOptionToPublic } from './health-reference.helpers.js';
+import { HEALTH_REFERENCE_DEFAULT_LOCALE } from './health-reference.locale.js';
 
 /**
  * List shared catalog options (active by default).
  * Public read-only: no user/trainer-specific data.
  *
- * @param {{ category?: string, includeInactive?: boolean }} query
+ * @param {{ category?: string, includeInactive?: boolean, locale?: string }} query
  */
 const listHealthReferenceOptions = async (query = {}) => {
     const filter = {};
@@ -22,7 +23,8 @@ const listHealthReferenceOptions = async (query = {}) => {
         .sort({ sortOrder: 1, label: 1 })
         .lean();
 
-    return docs.map((doc) => mapHealthReferenceOptionToPublic(doc));
+    const locale = query.locale || HEALTH_REFERENCE_DEFAULT_LOCALE;
+    return docs.map((doc) => mapHealthReferenceOptionToPublic(doc, locale));
 };
 
 export default {

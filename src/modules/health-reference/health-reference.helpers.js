@@ -2,6 +2,10 @@ import mongoose from 'mongoose';
 import HealthReferenceOption from './health-reference.model.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { HEALTH_REFERENCE_CATEGORIES } from './health-reference.constants.js';
+import {
+    HEALTH_REFERENCE_DEFAULT_LOCALE,
+    localizeHealthReferenceLabel,
+} from './health-reference.locale.js';
 
 export const isValidObjectId = (id) =>
     mongoose.Types.ObjectId.isValid(id) &&
@@ -31,8 +35,12 @@ export const dedupeObjectIdStrings = (ids) => {
 
 /**
  * @param {import('mongoose').Document|object|null|undefined} option
+ * @param {string} [locale]
  */
-export const mapHealthReferenceOptionToPublic = (option) => {
+export const mapHealthReferenceOptionToPublic = (
+    option,
+    locale = HEALTH_REFERENCE_DEFAULT_LOCALE
+) => {
     if (!option) {
         return null;
     }
@@ -44,7 +52,7 @@ export const mapHealthReferenceOptionToPublic = (option) => {
     return {
         id: String(plain._id ?? plain.id),
         code: plain.code,
-        label: plain.label,
+        label: localizeHealthReferenceLabel(plain, locale),
         category: plain.category,
     };
 };
@@ -53,8 +61,13 @@ export const mapHealthReferenceOptionToPublic = (option) => {
  * Map ordered option ids to public option objects (missing ids omitted).
  * @param {string[]} orderedIds
  * @param {Map<string, object>} byId
+ * @param {string} [locale]
  */
-export const mapOrderedHealthOptions = (orderedIds, byId) => {
+export const mapOrderedHealthOptions = (
+    orderedIds,
+    byId,
+    locale = HEALTH_REFERENCE_DEFAULT_LOCALE
+) => {
     if (!Array.isArray(orderedIds)) {
         return [];
     }
@@ -63,7 +76,7 @@ export const mapOrderedHealthOptions = (orderedIds, byId) => {
         const key = String(id);
         const doc = byId.get(key);
         if (doc) {
-            options.push(mapHealthReferenceOptionToPublic(doc));
+            options.push(mapHealthReferenceOptionToPublic(doc, locale));
         }
     }
     return options;
@@ -205,8 +218,12 @@ export const computeUnmappedLegacyStrings = (legacyStrings, selectedOptions) => 
 
 /**
  * @param {object} publicProfile — from getPublicProfile()
+ * @param {string} [locale]
  */
-export const enrichClientPublicProfileWithInjuryAreas = async (publicProfile) => {
+export const enrichClientPublicProfileWithInjuryAreas = async (
+    publicProfile,
+    locale = HEALTH_REFERENCE_DEFAULT_LOCALE
+) => {
     if (!publicProfile) {
         return publicProfile;
     }
@@ -214,8 +231,12 @@ export const enrichClientPublicProfileWithInjuryAreas = async (publicProfile) =>
     const ids = publicProfile.injuryAreaOptionIds ?? [];
     const medicalConditionIds = publicProfile.medicalConditionOptionIds ?? [];
     const map = await loadHealthOptionsMap([...ids, ...medicalConditionIds]);
-    const injuryAreaOptions = mapOrderedHealthOptions(ids, map);
-    const medicalConditionOptions = mapOrderedHealthOptions(medicalConditionIds, map);
+    const injuryAreaOptions = mapOrderedHealthOptions(ids, map, locale);
+    const medicalConditionOptions = mapOrderedHealthOptions(
+        medicalConditionIds,
+        map,
+        locale
+    );
 
     return {
         ...publicProfile,

@@ -9,6 +9,7 @@ import {
     loadHealthOptionsMap,
     mapOrderedHealthOptions,
 } from '../health-reference/health-reference.helpers.js';
+import { HEALTH_REFERENCE_DEFAULT_LOCALE } from '../health-reference/health-reference.locale.js';
 
 const toIdString = (id) => (id != null ? id.toString?.() ?? String(id) : null);
 
@@ -45,9 +46,16 @@ export const mapNutritionProfileToPublic = (doc) => {
 
 /**
  * Hydrate catalog selections and legacy unmapped strings for edit/display.
+ * Unmapped matching uses stored English labels so localization cannot
+ * reclassify known catalog values as custom legacy strings.
+ *
  * @param {object|null} publicProfile — from mapNutritionProfileToPublic
+ * @param {string} [locale]
  */
-export const enrichNutritionProfilePublic = async (publicProfile) => {
+export const enrichNutritionProfilePublic = async (
+    publicProfile,
+    locale = HEALTH_REFERENCE_DEFAULT_LOCALE
+) => {
     if (!publicProfile) {
         return publicProfile;
     }
@@ -56,8 +64,14 @@ export const enrichNutritionProfilePublic = async (publicProfile) => {
     const dietaryIds = publicProfile.dietaryRestrictionOptionIds ?? [];
     const optionMap = await loadHealthOptionsMap([...allergyIds, ...dietaryIds]);
 
-    const allergyOptions = mapOrderedHealthOptions(allergyIds, optionMap);
-    const dietaryRestrictionOptions = mapOrderedHealthOptions(dietaryIds, optionMap);
+    const englishAllergyOptions = mapOrderedHealthOptions(allergyIds, optionMap);
+    const englishDietaryOptions = mapOrderedHealthOptions(dietaryIds, optionMap);
+    const allergyOptions = mapOrderedHealthOptions(allergyIds, optionMap, locale);
+    const dietaryRestrictionOptions = mapOrderedHealthOptions(
+        dietaryIds,
+        optionMap,
+        locale
+    );
 
     return {
         ...publicProfile,
@@ -65,11 +79,11 @@ export const enrichNutritionProfilePublic = async (publicProfile) => {
         dietaryRestrictionOptions,
         unmappedAllergies: computeUnmappedLegacyStrings(
             publicProfile.allergies,
-            allergyOptions
+            englishAllergyOptions
         ),
         unmappedDietaryRestrictions: computeUnmappedLegacyStrings(
             publicProfile.dietaryRestrictions,
-            dietaryRestrictionOptions
+            englishDietaryOptions
         ),
     };
 };

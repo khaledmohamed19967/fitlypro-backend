@@ -988,7 +988,7 @@ const mapAwaitingFormListItem = (doc) => ({
     status: REGISTRATION_WORKFLOW_FILTER.AWAITING_FORM,
 });
 
-const mapDetailItem = async (doc, invitation) => {
+const mapDetailItem = async (doc, invitation, locale) => {
     const injuryAreaOptionIds = optionIdList(doc.injuryAreaOptionIds);
     const medicalConditionOptionIds = optionIdList(doc.medicalConditionOptionIds);
     const allergyOptionIds = optionIdList(doc.allergyOptionIds);
@@ -1029,19 +1029,25 @@ const mapDetailItem = async (doc, invitation) => {
             medicalConditionOptionIds,
             medicalConditionOptions: mapOrderedHealthOptions(
                 medicalConditionOptionIds,
-                optionMap
+                optionMap,
+                locale
             ),
             medicalConditionOther: doc.medicalConditionOther ?? null,
             injuries: doc.injuries ?? null,
             injuryDetails: doc.injuryDetails ?? null,
             injuryAreaOptionIds,
-            injuryAreaOptions: mapOrderedHealthOptions(injuryAreaOptionIds, optionMap),
+            injuryAreaOptions: mapOrderedHealthOptions(
+                injuryAreaOptionIds,
+                optionMap,
+                locale
+            ),
             allergyOptionIds,
-            allergyOptions: mapOrderedHealthOptions(allergyOptionIds, optionMap),
+            allergyOptions: mapOrderedHealthOptions(allergyOptionIds, optionMap, locale),
             dietaryRestrictionOptionIds,
             dietaryRestrictionOptions: mapOrderedHealthOptions(
                 dietaryRestrictionOptionIds,
-                optionMap
+                optionMap,
+                locale
             ),
             bodyPhotos,
             approvalStatus: doc.approvalStatus,
@@ -1433,7 +1439,7 @@ const list = async (trainerId, query = {}) => {
  * @param {string} requestId
  * @param {string} trainerId
  */
-const getById = async (requestId, trainerId) => {
+const getById = async (requestId, trainerId, locale) => {
     const request = await loadOwnedRequest(requestId, trainerId);
     const invitation = request.passwordInvitationId
         ? await ClientInvitation.findById(request.passwordInvitationId)
@@ -1441,7 +1447,7 @@ const getById = async (requestId, trainerId) => {
               .lean()
         : null;
 
-    return mapDetailItem(request, invitation);
+    return mapDetailItem(request, invitation, locale);
 };
 
 export { rollbackNewClient };
