@@ -52,8 +52,6 @@ const buildInboxContent = async ({
     session,
     now = new Date(),
 }) => {
-    const actionUrl = safeClickPath(NOTIFICATION_INBOX_ACTION_URL);
-
     if (type === NOTIFICATION_TYPES.REGISTRATION_SUBMITTED) {
         const request = await withSession(
             ClientRegistrationRequest.findById(registrationRequestId).select(
@@ -67,7 +65,7 @@ const buildInboxContent = async ({
             body: `${name} submitted a registration form.`,
             entityType: NOTIFICATION_ENTITY_TYPES.REGISTRATION_REQUEST,
             entityId: registrationRequestId,
-            actionUrl,
+            actionUrl: safeClickPath(NOTIFICATION_INBOX_ACTION_URL),
         };
     }
 
@@ -95,7 +93,7 @@ const buildInboxContent = async ({
         ...copy,
         entityType: NOTIFICATION_ENTITY_TYPES.CLIENT,
         entityId: clientId,
-        actionUrl,
+        actionUrl: safeClickPath(`/trainer/clients/${clientId}`),
     };
 };
 
@@ -126,6 +124,18 @@ export const persistTrainerInboxNotification = async ({
         session
     ).lean();
     if (!recipient) return false;
+
+    if (type !== NOTIFICATION_TYPES.REGISTRATION_SUBMITTED) {
+        const ownedClient = await withSession(
+            User.findOne({
+                _id: clientId,
+                role: 'client',
+                trainer: recipientUserId,
+            }).select('_id'),
+            session
+        ).lean();
+        if (!ownedClient) return false;
+    }
 
     const content = await buildInboxContent({
         type,

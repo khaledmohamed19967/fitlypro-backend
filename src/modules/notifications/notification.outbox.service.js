@@ -258,6 +258,7 @@ const holdClientDelivery = (record, owner, reason) =>
 
 const trainerSubscriptionMessage = (record, client, classified, now) => {
     const name = `${client.firstName || ''} ${client.lastName || ''}`.trim() || 'A client';
+    const clickAction = `/trainer/clients/${client._id}`;
 
     if (record.type === NOTIFICATION_TYPES.SUBSCRIPTION_EXPIRING_SOON) {
         if (classified?.bucket !== SUBSCRIPTION_PACKAGE_BUCKETS.EXPIRING_SOON) {
@@ -266,7 +267,7 @@ const trainerSubscriptionMessage = (record, client, classified, now) => {
         return {
             title: 'Subscription expiring soon',
             body: `${name}'s package expires in ${classified.daysUntilEnd} day${classified.daysUntilEnd === 1 ? '' : 's'}.`,
-            clickAction: '/trainer/clients',
+            clickAction,
             clientId: client._id,
         };
     }
@@ -278,7 +279,7 @@ const trainerSubscriptionMessage = (record, client, classified, now) => {
         return {
             title: 'Subscription expires today',
             body: `${name}'s package expires today.`,
-            clickAction: '/trainer/clients',
+            clickAction,
             clientId: client._id,
         };
     }
@@ -294,7 +295,7 @@ const trainerSubscriptionMessage = (record, client, classified, now) => {
         return {
             title: 'Subscription expired',
             body: `${name}'s package expired ${daysAgo} day${daysAgo === 1 ? '' : 's'} ago.`,
-            clickAction: '/trainer/clients',
+            clickAction,
             clientId: client._id,
         };
     }
