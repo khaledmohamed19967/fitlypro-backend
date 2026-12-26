@@ -54,7 +54,7 @@ importers:
         specifier: ^2.0.2
         version: 2.4.0
       playwright:
-        specifier: ^1.62.1
+        specifier: 1.63.0
         version: 1.63.0
       playwright-core:
         specifier: 1.63.0

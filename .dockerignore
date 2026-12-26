@@ -1,0 +1,16 @@
+node_modules
+npm-debug.log*
+pnpm-debug.log*
+.git
+.gitignore
+.vercel
+.env
+.env.*
+!.env.example
+coverage
+logs
+tmp
+temp
+*.log
+.DS_Store
+Thumbs.db

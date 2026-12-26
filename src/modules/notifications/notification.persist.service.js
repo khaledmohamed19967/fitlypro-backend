@@ -84,7 +84,7 @@ const buildInboxContent = async ({
     const classified = subscription
         ? classifySubscriptionPackage(
               { startDate: subscription.startDate, endDate: subscription.endDate },
-              now
+              now 
           )
         : null;
     const copy = subscriptionCopy(type, client, classified);
