@@ -37,7 +37,7 @@ const acquireSchedulerLock = async (owner, now) => {
                 $set: { owner, lockedUntil },
                 $setOnInsert: { key: SCHEDULER_LOCK_KEY },
             },
-            { upsert: true, new: true }
+            { upsert: true, returnDocument: 'after' }
         );
         return lock?.owner === owner;
     } catch (error) {

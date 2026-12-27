@@ -73,7 +73,7 @@ const updateUser = async (userId, updateData) => {
     const user = await User.findByIdAndUpdate(
         userId,
         { $set: updateData },
-        { new: true, runValidators: true }
+        { returnDocument: 'after', runValidators: true }
     ).select('-__v');
 
     return user;
@@ -87,7 +87,7 @@ const deleteUser = async (userId) => {
     const user = await User.findByIdAndUpdate(
         userId,
         { isActive: false },
-        { new: true }
+        { returnDocument: 'after' }
     );
 
     // For hard delete, use:

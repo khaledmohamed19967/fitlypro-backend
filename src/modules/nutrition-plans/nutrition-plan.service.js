@@ -537,7 +537,7 @@ const updateNutritionPlanDraft = async (planId, body, trainerId) => {
                 $inc: { 'draftMeta.revision': 1 },
                 ...(Object.keys(unsetFields).length ? { $unset: unsetFields } : {}),
             },
-            { new: true, timestamps: true, ...(session ? { session } : {}) }
+            { returnDocument: 'after', timestamps: true, ...(session ? { session } : {}) }
         );
         if (!updated) await resolveDraftMutationMiss(existing._id, trainerId, session);
         if (session) {
@@ -675,7 +675,7 @@ const finalizeNutritionPlanDraft = async (planId, body, trainerId) => {
                 totalFoodItems: candidate.totalFoodItems,
                 avgDailyCalories: candidate.avgDailyCalories,
             }, $unset: { draftMeta: 1 } },
-            { new: true, session, runValidators: true }
+            { returnDocument: 'after', session, runValidators: true }
         );
         if (!finalizedPlan) await resolveDraftMutationMiss(draft._id, trainerId, session);
         const [assignment] = await NutritionPlanAssignment.create([{

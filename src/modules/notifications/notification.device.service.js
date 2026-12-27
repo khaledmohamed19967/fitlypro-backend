@@ -31,14 +31,14 @@ export const registerDeviceToken = async (userId, { token, platform, userAgent }
         await DeviceToken.findOneAndUpdate(
             { tokenHash: protectedToken.tokenHash },
             update,
-            { upsert: true, new: true, setDefaultsOnInsert: true }
+            { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
         );
     } catch (error) {
         if (error?.code !== 11000) throw error;
         await DeviceToken.findOneAndUpdate(
             { tokenHash: protectedToken.tokenHash },
             update,
-            { new: true }
+            { returnDocument: 'after' }
         );
     }
 };

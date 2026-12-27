@@ -203,7 +203,7 @@ const claimNextOutbox = async (owner, excludedIds = []) => {
             },
             $inc: { attempts: 1 },
         },
-        { sort: { nextRetryAt: 1, createdAt: 1 }, new: true }
+        { sort: { nextRetryAt: 1, createdAt: 1 }, returnDocument: 'after' }
     );
 };
 

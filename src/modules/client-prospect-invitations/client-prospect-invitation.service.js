@@ -390,7 +390,7 @@ const registerFromProspectInvitation = async (rawToken, registrationData) => {
                 usedAt: now,
             },
         },
-        { new: true }
+        { returnDocument: 'after' }
     );
 
     if (!claimed) {
@@ -617,7 +617,7 @@ const revokeProspectInvitation = async (invitationId, trainerId) => {
                 revokedAt: now,
             },
         },
-        { new: true }
+        { returnDocument: 'after' }
     ).select('_id status revokedAt');
 
     if (updated) {

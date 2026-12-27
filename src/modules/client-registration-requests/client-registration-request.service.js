@@ -643,7 +643,7 @@ const ensurePasswordInvitation = async (request, user, attempt = 0) => {
                 passwordInvitationClaimedAt: now,
             },
         },
-        { new: true }
+        { returnDocument: 'after' }
     );
 
     if (!claimed) {
@@ -763,7 +763,7 @@ const approve = async (requestId, trainerId) => {
                 reviewedBy: request.trainerId,
             },
         },
-        { new: true }
+        { returnDocument: 'after' }
     ).select('+avatarKey');
 
     if (!claimed) {
@@ -820,7 +820,7 @@ const reject = async (requestId, trainerId, body = {}) => {
                 rejectionReason: reason,
             },
         },
-        { new: true }
+        { returnDocument: 'after' }
     );
 
     if (!rejected) {

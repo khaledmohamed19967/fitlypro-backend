@@ -27,7 +27,7 @@ export const acquireCursorLease = async (
                 $set: { owner, lockedUntil },
                 $setOnInsert: { key },
             },
-            { upsert: true, new: true }
+            { upsert: true, returnDocument: 'after' }
         );
         return doc?.owner === owner ? doc : null;
     } catch (error) {

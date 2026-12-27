@@ -39,7 +39,7 @@ const upsertSeedOption = async (item) => {
             },
             $setOnInsert: { category: item.category, code: item.code },
         },
-        { upsert: true, new: true, runValidators: true }
+        { upsert: true, returnDocument: 'after', runValidators: true }
     );
 };
 

@@ -221,7 +221,7 @@ const acceptInvitation = async (rawToken, password) => {
                 usedAt: now,
             },
         },
-        { new: true }
+        { returnDocument: 'after' }
     );
 
     if (!claimed) {

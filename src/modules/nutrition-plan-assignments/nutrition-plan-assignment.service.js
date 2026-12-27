@@ -186,7 +186,7 @@ const createAssignments = async (planId, body, trainerId) => {
             const livePlan = await NutritionPlan.findOneAndUpdate(
                 { _id: planId, trainerId, status: 'active' },
                 { $inc: { __v: 1 } },
-                { new: true, session, timestamps: false }
+                { returnDocument: 'after', session, timestamps: false }
             );
             if (!livePlan || !canModifyNutritionPlan(livePlan, trainerId) || livePlan.status !== 'active') {
                 throw new ApiError(409, 'Nutrition plan is no longer assignable');

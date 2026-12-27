@@ -105,7 +105,7 @@ export const registerDeviceToken = async (userId, { token, platform, userAgent }
         await DeviceToken.findOneAndUpdate(
             { tokenHash: protectedToken.tokenHash },
             update,
-            { upsert: true, new: true, setDefaultsOnInsert: true }
+            { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
         );
     } catch (error) {
         // A simultaneous first registration can race on the unique token index.
@@ -113,7 +113,7 @@ export const registerDeviceToken = async (userId, { token, platform, userAgent }
         await DeviceToken.findOneAndUpdate(
             { tokenHash: protectedToken.tokenHash },
             update,
-            { new: true }
+            { returnDocument: 'after' }
         );
     }
 };
