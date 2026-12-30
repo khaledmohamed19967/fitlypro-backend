@@ -7,6 +7,10 @@ import WorkoutSetLog from './workout-set-log.model.js';
 import User from '../users/user.model.js';
 import Exercise from '../exercises/exercise.model.js';
 import { ApiError } from '../../utils/ApiError.js';
+import {
+    assertClientOwnedByTrainer,
+    isClientOwnedByTrainer,
+} from '../clients/client.access.js';
 import { buildPaginationMeta, countMatchingDocuments, paginateCollection, resolvePagination } from '../../utils/pagination.js';
 import { buildExerciseVisibilityFilter } from '../exercises/exercise.helpers.js';
 import {
@@ -2622,9 +2626,12 @@ const getAssignments = async (planId, trainerId) => {
         .sort({ startDate: -1 })
         .populate('clientId');
 
-    return assignments.map((assignment) =>
-        mapAssignmentToPublic(assignment, assignment.clientId)
-    );
+    return assignments.map((assignment) => {
+        const client = assignment.clientId;
+        const visible =
+            client?.role === 'client' && isClientOwnedByTrainer(client, trainerId);
+        return mapAssignmentToPublic(assignment, visible ? client : null);
+    });
 };
 
 /**
@@ -2695,13 +2702,7 @@ const assertTrainerAccessibleClient = async (clientId, trainerId) => {
         throw new ApiError(404, 'Client not found');
     }
 
-    if (
-        trainerId &&
-        client.trainer &&
-        client.trainer.toString() !== trainerId.toString()
-    ) {
-        throw new ApiError(403, 'You do not have access to this client');
-    }
+    assertClientOwnedByTrainer(client, trainerId);
 
     return client;
 };

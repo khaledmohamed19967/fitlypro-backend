@@ -12,6 +12,19 @@ export const isValidObjectId = (id) =>
     new mongoose.Types.ObjectId(id).toString() === String(id);
 
 /**
+ * Return the canonical lowercase form of a health-reference ObjectId, or null.
+ * @param {string|import('mongoose').Types.ObjectId} id
+ * @returns {string|null}
+ */
+export const normalizeObjectIdString = (id) => {
+    if (typeof id !== 'string' && !(id instanceof mongoose.Types.ObjectId)) {
+        return null;
+    }
+    const normalized = String(id).toLowerCase();
+    return isValidObjectId(normalized) ? normalized : null;
+};
+
+/**
  * Dedupe ObjectId strings preserving first occurrence order.
  * @param {string[]|undefined} ids
  * @returns {string[]}
@@ -23,8 +36,8 @@ export const dedupeObjectIdStrings = (ids) => {
     const seen = new Set();
     const out = [];
     for (const raw of ids) {
-        const id = String(raw);
-        if (!isValidObjectId(id) || seen.has(id)) {
+        const id = normalizeObjectIdString(String(raw));
+        if (!id || seen.has(id)) {
             continue;
         }
         seen.add(id);
@@ -73,7 +86,7 @@ export const mapOrderedHealthOptions = (
     }
     const options = [];
     for (const id of orderedIds) {
-        const key = String(id);
+        const key = normalizeObjectIdString(id) ?? String(id);
         const doc = byId.get(key);
         if (doc) {
             options.push(mapHealthReferenceOptionToPublic(doc, locale));
@@ -108,13 +121,15 @@ export const loadHealthOptionsMap = async (ids) => {
  * @param {string[]|undefined} params.requestedIds
  * @param {string[]|undefined} params.existingIds — retained inactive allowed
  * @param {string} params.fieldName — API error field path
- * @returns {Promise<string[]>} validated id strings
+ * @param {import('mongoose').ClientSession} [params.session]
+ * @returns {Promise<string[]>} validated lowercase id strings
  */
 export const validateHealthOptionIdsForCategory = async ({
     category,
     requestedIds,
     existingIds = [],
     fieldName,
+    session,
 }) => {
     if (requestedIds === undefined) {
         return undefined;
@@ -122,7 +137,7 @@ export const validateHealthOptionIdsForCategory = async ({
 
     const errors = [];
     for (const id of requestedIds) {
-        if (!isValidObjectId(id)) {
+        if (!normalizeObjectIdString(id)) {
             errors.push({
                 field: fieldName,
                 message: 'Must be a valid ObjectId',
@@ -152,9 +167,13 @@ export const validateHealthOptionIdsForCategory = async ({
         ]);
     }
 
-    const docs = await HealthReferenceOption.find({
+    let query = HealthReferenceOption.find({
         _id: { $in: normalized },
     });
+    if (session) {
+        query = query.session(session);
+    }
+    const docs = await query;
 
     const byId = new Map(docs.map((d) => [d._id.toString(), d]));
 

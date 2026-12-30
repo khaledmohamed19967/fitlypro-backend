@@ -14,7 +14,7 @@ import mongoose from 'mongoose';
  * @param {object} body
  * @param {import('mongoose').Document|null} existingProfile
  */
-const validateNutritionProfileOptionIds = async (body, existingProfile) => {
+const validateNutritionProfileOptionIds = async (body, existingProfile, session) => {
     const existingAllergyIds = (existingProfile?.allergyOptionIds ?? []).map((id) =>
         id.toString()
     );
@@ -28,6 +28,7 @@ const validateNutritionProfileOptionIds = async (body, existingProfile) => {
             requestedIds: body.allergyOptionIds,
             existingIds: existingAllergyIds,
             fieldName: 'allergyOptionIds',
+            session,
         });
     }
 
@@ -37,6 +38,7 @@ const validateNutritionProfileOptionIds = async (body, existingProfile) => {
             requestedIds: body.dietaryRestrictionOptionIds,
             existingIds: existingDietaryIds,
             fieldName: 'dietaryRestrictionOptionIds',
+            session,
         });
     }
 };
@@ -58,18 +60,28 @@ const getNutritionProfile = async (clientId, trainerId, locale) => {
 };
 
 /**
- * Create or update the single Nutrition Profile for a client.
+ * Load and apply a nutrition profile upsert without saving it.
+ * The caller must have already verified that `trainerId` owns `client`.
  *
- * @param {string} clientId
+ * @param {import('mongoose').Document} client
  * @param {object} body
  * @param {string} trainerId
+ * @param {{ session?: import('mongoose').ClientSession }} [options]
+ * @returns {Promise<import('mongoose').Document>}
  */
-const upsertNutritionProfile = async (clientId, body, trainerId, locale) => {
-    const client = await loadAccessibleClientDocument(clientId, trainerId);
+export const prepareNutritionProfileUpsert = async (
+    client,
+    body,
+    trainerId,
+    { session } = {}
+) => {
+    let query = NutritionProfile.findOne({ clientId: client._id });
+    if (session) {
+        query = query.session(session);
+    }
+    let profile = await query;
 
-    let profile = await NutritionProfile.findOne({ clientId: client._id });
-
-    await validateNutritionProfileOptionIds(body, profile);
+    await validateNutritionProfileOptionIds(body, profile, session);
 
     const payload = normalizeProfilePayload(body);
 
@@ -92,6 +104,20 @@ const upsertNutritionProfile = async (clientId, body, trainerId, locale) => {
         Object.assign(profile, payload);
         profile.trainerId = trainerId;
     }
+
+    return profile;
+};
+
+/**
+ * Create or update the single Nutrition Profile for a client.
+ *
+ * @param {string} clientId
+ * @param {object} body
+ * @param {string} trainerId
+ */
+const upsertNutritionProfile = async (clientId, body, trainerId, locale) => {
+    const client = await loadAccessibleClientDocument(clientId, trainerId);
+    const profile = await prepareNutritionProfileUpsert(client, body, trainerId);
 
     await profile.save();
     const mapped = mapNutritionProfileToPublic(profile);

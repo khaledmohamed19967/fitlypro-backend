@@ -7,6 +7,7 @@ import {
 export const objectIdSchema = Joi.string()
     .hex()
     .length(24)
+    .lowercase()
     .messages({
         'string.hex': 'Must be a valid ObjectId',
         'string.length': 'Must be a valid ObjectId',

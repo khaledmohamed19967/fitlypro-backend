@@ -1,5 +1,6 @@
 import Joi from 'joi';
 import { healthOptionIdList } from '../health-reference/health-reference.validator.js';
+import { nutritionStringList } from '../nutrition-profiles/nutrition-profile.validator.js';
 import { applyPhoneContractToValue } from '../../utils/phone.js';
 import { avatarUploadIdSchema } from '../avatars/avatar-upload.validator.js';
 
@@ -330,12 +331,8 @@ const healthUserFieldsSchema = {
 const nutritionRestrictionFieldsSchema = {
     allergyOptionIds: healthOptionIdList,
     dietaryRestrictionOptionIds: healthOptionIdList,
-    allergies: Joi.array()
-        .items(Joi.string().trim().max(200))
-        .optional(),
-    dietaryRestrictions: Joi.array()
-        .items(Joi.string().trim().max(200))
-        .optional(),
+    allergies: nutritionStringList,
+    dietaryRestrictions: nutritionStringList,
 };
 
 // Validation schema for updating client profile (trainer; email not accepted)
@@ -348,6 +345,7 @@ export const validateUpdateClient = Joi.object({
     ...subscriptionSnapshotForbidden,
     avatarUploadId: avatarUploadIdSchema.allow(null).optional(),
 })
+    .unknown(false)
     .min(1)
     .custom((value, helpers) => {
         if (

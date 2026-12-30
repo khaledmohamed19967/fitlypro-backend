@@ -8,6 +8,7 @@ import {
     isSystemNutritionPlan,
 } from '../nutrition-plans/nutrition-plan.helpers.js';
 import { loadAccessibleClientDocument } from '../nutrition-profiles/nutrition-profile.helpers.js';
+import { isClientOwnedByTrainer } from '../clients/client.access.js';
 import {
     mapNutritionAssignmentToPublic,
     mapClientDetailsNutritionPlanSummary,
@@ -257,9 +258,12 @@ const getAssignments = async (planId, trainerId) => {
         .sort({ startDate: -1 })
         .populate('clientId');
 
-    return assignments.map((assignment) =>
-        mapNutritionAssignmentToPublic(assignment, assignment.clientId)
-    );
+    return assignments.map((assignment) => {
+        const client = assignment.clientId;
+        const visible =
+            client?.role === 'client' && isClientOwnedByTrainer(client, trainerId);
+        return mapNutritionAssignmentToPublic(assignment, visible ? client : null);
+    });
 };
 
 /**

@@ -142,17 +142,17 @@ export const mapPlayerNutritionPlan = (plan) => {
 };
 
 /**
- * Resolve planId whether stored as ObjectId or populated NutritionPlan.
+ * Resolve a reference whether stored as ObjectId or a populated document.
  *
- * @param {import('mongoose').Types.ObjectId|object|string|null|undefined} planIdField
+ * @param {import('mongoose').Types.ObjectId|object|string|null|undefined} refField
  * @returns {string|null}
  */
-const resolvePlanId = (planIdField) => {
-    if (planIdField == null) return null;
-    if (typeof planIdField === 'object' && (planIdField._id != null || planIdField.id != null)) {
-        return toIdString(planIdField._id ?? planIdField.id);
+const resolveRefId = (refField) => {
+    if (refField == null) return null;
+    if (typeof refField === 'object' && (refField._id != null || refField.id != null)) {
+        return toIdString(refField._id ?? refField.id);
     }
-    return toIdString(planIdField);
+    return toIdString(refField);
 };
 
 /**
@@ -188,9 +188,9 @@ export const mapNutritionAssignmentToPublic = (assignment, client = null) => {
 
     return {
         id: toIdString(doc._id ?? doc.id),
-        planId: resolvePlanId(doc.planId),
+        planId: resolveRefId(doc.planId),
         planVersionId: toIdString(doc.planVersionId),
-        clientId: toIdString(doc.clientId),
+        clientId: resolveRefId(doc.clientId),
         client:
             client && typeof client.getPublicProfile === 'function'
                 ? client.getPublicProfile()

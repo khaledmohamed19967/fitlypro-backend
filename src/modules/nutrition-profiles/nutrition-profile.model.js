@@ -1,5 +1,54 @@
 import mongoose from 'mongoose';
-import { ACTIVITY_LEVELS } from './nutrition-profile.constants.js';
+import {
+    ACTIVITY_LEVELS,
+    NUTRITION_LIST_ITEM_MAX_LENGTH,
+    NUTRITION_LIST_MAX_ITEMS,
+} from './nutrition-profile.constants.js';
+import { HEALTH_OPTION_SELECTION_MAX } from '../health-reference/health-reference.constants.js';
+
+/** Legacy oversized lists stay readable and do not block updates to other fields. */
+const isListFieldChanged = (doc, path) =>
+    !(doc instanceof mongoose.Document) || doc.isNew || doc.isModified(path);
+
+const listLengthValidator = (path, max) => ({
+    validator(arr) {
+        return !isListFieldChanged(this, path) || (Array.isArray(arr) && arr.length <= max);
+    },
+    message: `${path} cannot contain more than ${max} items`,
+});
+
+const stringListField = (path, label) => ({
+    type: [String],
+    default: [],
+    validate: [
+        {
+            validator(arr) {
+                return (
+                    !isListFieldChanged(this, path) ||
+                    (Array.isArray(arr) &&
+                        arr.every(
+                            (s) =>
+                                typeof s === 'string' &&
+                                s.trim().length <= NUTRITION_LIST_ITEM_MAX_LENGTH
+                        ))
+                );
+            },
+            message: `Each ${label} must be a string up to ${NUTRITION_LIST_ITEM_MAX_LENGTH} characters`,
+        },
+        listLengthValidator(path, NUTRITION_LIST_MAX_ITEMS),
+    ],
+});
+
+const optionIdListField = (path) => ({
+    type: [
+        {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'HealthReferenceOption',
+        },
+    ],
+    default: [],
+    validate: listLengthValidator(path, HEALTH_OPTION_SELECTION_MAX),
+});
 
 /**
  * One Nutrition Profile per Client.
@@ -29,54 +78,11 @@ const nutritionProfileSchema = new mongoose.Schema(
             },
             default: null,
         },
-        allergies: {
-            type: [String],
-            default: [],
-            validate: {
-                validator: (arr) =>
-                    Array.isArray(arr) &&
-                    arr.every((s) => typeof s === 'string' && s.trim().length <= 120),
-                message: 'Each allergy must be a string up to 120 characters',
-            },
-        },
-        allergyOptionIds: {
-            type: [
-                {
-                    type: mongoose.Schema.Types.ObjectId,
-                    ref: 'HealthReferenceOption',
-                },
-            ],
-            default: [],
-        },
-        dietaryRestrictions: {
-            type: [String],
-            default: [],
-            validate: {
-                validator: (arr) =>
-                    Array.isArray(arr) &&
-                    arr.every((s) => typeof s === 'string' && s.trim().length <= 120),
-                message: 'Each dietary restriction must be a string up to 120 characters',
-            },
-        },
-        dietaryRestrictionOptionIds: {
-            type: [
-                {
-                    type: mongoose.Schema.Types.ObjectId,
-                    ref: 'HealthReferenceOption',
-                },
-            ],
-            default: [],
-        },
-        foodPreferences: {
-            type: [String],
-            default: [],
-            validate: {
-                validator: (arr) =>
-                    Array.isArray(arr) &&
-                    arr.every((s) => typeof s === 'string' && s.trim().length <= 120),
-                message: 'Each food preference must be a string up to 120 characters',
-            },
-        },
+        allergies: stringListField('allergies', 'allergy'),
+        allergyOptionIds: optionIdListField('allergyOptionIds'),
+        dietaryRestrictions: stringListField('dietaryRestrictions', 'dietary restriction'),
+        dietaryRestrictionOptionIds: optionIdListField('dietaryRestrictionOptionIds'),
+        foodPreferences: stringListField('foodPreferences', 'food preference'),
         notes: {
             type: String,
             trim: true,

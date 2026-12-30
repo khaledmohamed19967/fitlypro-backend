@@ -24,8 +24,18 @@ import {
     validateHealthOptionIdsForCategory,
 } from '../health-reference/health-reference.helpers.js';
 import NutritionProfile from '../nutrition-profiles/nutrition-profile.model.js';
-import nutritionProfileService from '../nutrition-profiles/nutrition-profile.service.js';
-import { loadClientForCoachMutation } from './client.access.js';
+import nutritionProfileService, {
+    prepareNutritionProfileUpsert,
+} from '../nutrition-profiles/nutrition-profile.service.js';
+import {
+    assertClientUpdateTransactionSupport,
+    isClientUpdateOutcomeUnknown,
+    runClientUpdateTransaction,
+} from './client.update-transaction.js';
+import {
+    assertClientOwnedByTrainer,
+    loadClientForCoachMutation,
+} from './client.access.js';
 import { completeClientDeactivation } from './client.deactivation.js';
 import {
     CLIENT_FULL_UPDATE_FIELDS,
@@ -204,7 +214,8 @@ const rollbackNewlyCreatedClient = async (clientId, trainerId) => {
 
 const applyMedicalConditionUpdates = async (
     client,
-    { medicalConditionOptionIds, medicalConditionOther }
+    { medicalConditionOptionIds, medicalConditionOther },
+    session
 ) => {
     if (medicalConditionOptionIds !== undefined) {
         const validated = await validateHealthOptionIdsForCategory({
@@ -214,6 +225,7 @@ const applyMedicalConditionUpdates = async (
                 id.toString()
             ),
             fieldName: 'medicalConditionOptionIds',
+            session,
         });
         client.medicalConditionOptionIds = mapInjuryAreaIdsToObjectIds(validated ?? []);
     }
@@ -226,13 +238,18 @@ const applyMedicalConditionUpdates = async (
     }
 };
 
-const applyInjuryUpdates = async (client, { injuryAreaOptionIds, injuryDetails }) => {
+const applyInjuryUpdates = async (
+    client,
+    { injuryAreaOptionIds, injuryDetails },
+    session
+) => {
     if (injuryAreaOptionIds !== undefined) {
         const validated = await validateHealthOptionIdsForCategory({
             category: 'body_area',
             requestedIds: injuryAreaOptionIds,
             existingIds: (client.injuryAreaOptionIds ?? []).map((id) => id.toString()),
             fieldName: 'injuryAreaOptionIds',
+            session,
         });
         client.injuryAreaOptionIds = mapInjuryAreaIdsToObjectIds(validated ?? []);
     }
@@ -245,24 +262,10 @@ const applyInjuryUpdates = async (client, { injuryAreaOptionIds, injuryDetails }
     }
 };
 
-const applyNutritionRestrictionUpdates = async (
-    clientId,
-    trainerId,
-    updateData
-) => {
-    const nutritionPatch = pickAllowedUpdateFields(
-        updateData,
-        CLIENT_NUTRITION_PROFILE_UPDATE_FIELDS
-    );
-    if (Object.keys(nutritionPatch).length === 0) {
-        return;
-    }
-
-    await nutritionProfileService.upsertNutritionProfile(
-        clientId,
-        nutritionPatch,
-        trainerId
-    );
+const applyClientUserUpdates = async (client, updateData, session) => {
+    await applyInjuryUpdates(client, updateData, session);
+    await applyMedicalConditionUpdates(client, updateData, session);
+    applyAllowlistedUserUpdates(client, updateData, CLIENT_FULL_UPDATE_FIELDS);
 };
 
 /**
@@ -650,14 +653,7 @@ const getClientById = async (clientId, trainerId = null, locale) => {
         throw new ApiError(404, 'Client not found');
     }
 
-    // If trainerId is provided, verify the client belongs to this trainer
-    if (
-        trainerId &&
-        client.trainer &&
-        client.trainer._id.toString() !== trainerId.toString()
-    ) {
-        throw new ApiError(403, 'You do not have access to this client');
-    }
+    assertClientOwnedByTrainer(client, trainerId);
 
     const profile = client.getPublicProfile();
     const withInjuries = await enrichClientPublicProfileWithInjuryAreas(profile, locale);
@@ -671,14 +667,6 @@ const getClientById = async (clientId, trainerId = null, locale) => {
         withNutrition,
         client.avatarKey
     );
-
-    if (!trainerId) {
-        return {
-            ...enriched,
-            workoutPlanSummary: null,
-            nutritionPlanSummary: null,
-        };
-    }
 
     const [workoutPlanSummary, nutritionPlanSummary] = await Promise.all([
         workoutPlanService.getClientDetailsWorkoutPlanSummary(clientId, trainerId),
@@ -696,15 +684,100 @@ const getClientById = async (clientId, trainerId = null, locale) => {
 };
 
 /**
+ * Save User and NutritionProfile changes together or not at all.
+ */
+const updateClientWithNutritionProfile = async (
+    preloadedClient,
+    clientId,
+    updateData,
+    nutritionPatch,
+    trainerId,
+    locale
+) => {
+    assertClientUpdateTransactionSupport();
+
+    const { avatarUploadId } = updateData;
+    let claimedAvatar = null;
+    if (avatarUploadId) {
+        // Keep reporting invalid health selections before avatar errors.
+        await applyClientUserUpdates(preloadedClient, updateData);
+        claimedAvatar = await claimConfirmedAvatarUpload({
+            uploadId: avatarUploadId,
+            scope: AVATAR_UPLOAD_SCOPES.TRAINER_CLIENT_CREATE,
+            trainerId,
+        });
+    }
+
+    let client;
+    try {
+        client = await runClientUpdateTransaction(async (session) => {
+            const current = await loadClientForCoachMutation(clientId, trainerId, {
+                session,
+            });
+            await applyClientUserUpdates(current, updateData, session);
+            if (claimedAvatar) {
+                current.avatarKey = claimedAvatar.objectKey;
+            }
+
+            const profile = await prepareNutritionProfileUpsert(
+                current,
+                nutritionPatch,
+                trainerId,
+                { session }
+            );
+
+            await current.validate();
+            await profile.validate();
+
+            await current.save({ session });
+            await profile.save({ session });
+            return current;
+        });
+    } catch (err) {
+        if (claimedAvatar && !isClientUpdateOutcomeUnknown(err)) {
+            await releaseClaimedAvatarUpload({
+                uploadId: claimedAvatar.uploadId,
+                claimedAt: claimedAvatar.consumedAt,
+            }).catch(() => {});
+        }
+        throw err;
+    }
+
+    client.$session(null);
+
+    if (claimedAvatar) {
+        await linkConsumedAvatarUpload({
+            uploadId: claimedAvatar.uploadId,
+            userId: client._id,
+        });
+    }
+
+    return buildClientResponse(client, clientId, trainerId, locale);
+};
+
+/**
  * Update client profile (personal, fitness, health, allergies/dietary restrictions).
  * Coaching subscription snapshot fields are not writable here.
  */
 const updateClient = async (clientId, updateData, trainerId = null, locale) => {
     const client = await loadClientForCoachMutation(clientId, trainerId);
 
-    await applyInjuryUpdates(client, updateData);
-    await applyMedicalConditionUpdates(client, updateData);
-    applyAllowlistedUserUpdates(client, updateData, CLIENT_FULL_UPDATE_FIELDS);
+    const nutritionPatch = pickAllowedUpdateFields(
+        updateData,
+        CLIENT_NUTRITION_PROFILE_UPDATE_FIELDS
+    );
+    if (Object.keys(nutritionPatch).length > 0) {
+        return updateClientWithNutritionProfile(
+            client,
+            clientId,
+            updateData,
+            nutritionPatch,
+            trainerId,
+            locale
+        );
+    }
+
+    await applyClientUserUpdates(client, updateData);
 
     const { avatarUploadId } = updateData;
     let claimedAvatar = null;
@@ -735,12 +808,6 @@ const updateClient = async (clientId, updateData, trainerId = null, locale) => {
             userId: client._id,
         });
     }
-
-    await applyNutritionRestrictionUpdates(
-        clientId,
-        trainerId,
-        updateData
-    );
 
     return buildClientResponse(client, clientId, trainerId, locale);
 };
@@ -887,10 +954,7 @@ const addProgressNote = async (clientId, noteData, trainerId = null) => {
         throw new ApiError(404, 'Client not found');
     }
 
-    // Verify trainer has access
-    if (trainerId && client.trainer?.toString() !== trainerId.toString()) {
-        throw new ApiError(403, 'You do not have access to this client');
-    }
+    assertClientOwnedByTrainer(client, trainerId);
 
     // Add progress note using the User model's method
     await client.addProgressNote(

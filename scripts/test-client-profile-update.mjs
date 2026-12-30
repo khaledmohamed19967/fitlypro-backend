@@ -584,13 +584,13 @@ async function main() {
         });
         const refreshed = await User.findById(created.id);
         if (
-            httpPut.status === 200 &&
-            httpPut.json?.data?.lastName === 'HttpOk' &&
+            httpPut.status === 400 &&
+            refreshed.lastName !== 'HttpOk' &&
             refreshed.email === emailBefore
         ) {
-            pass('15. HTTP PUT strips email; lastName updates');
+            pass('15. HTTP PUT rejects email without updating');
         } else {
-            fail('15. HTTP PUT strips email', JSON.stringify(httpPut));
+            fail('15. HTTP PUT rejects email', JSON.stringify(httpPut));
         }
     } else {
         console.log('SKIP: HTTP tests (login failed — start API for full HTTP coverage)');

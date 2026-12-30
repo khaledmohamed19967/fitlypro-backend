@@ -6,6 +6,7 @@
 import mongoose from 'mongoose';
 import User from '../users/user.model.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { assertClientOwnedByTrainer } from '../clients/client.access.js';
 
 const isValidObjectId = (id) =>
     mongoose.Types.ObjectId.isValid(id) &&
@@ -33,13 +34,7 @@ export const loadAccessibleClientDocument = async (clientId, trainerId) => {
         throw new ApiError(404, 'Client not found');
     }
 
-    if (
-        trainerId &&
-        client.trainer &&
-        client.trainer.toString() !== trainerId.toString()
-    ) {
-        throw new ApiError(403, 'You do not have access to this client');
-    }
+    assertClientOwnedByTrainer(client, trainerId);
 
     return client;
 };
