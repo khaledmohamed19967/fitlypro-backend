@@ -33,6 +33,7 @@ import nutritionPlanAssignmentClientRoutes from '../nutrition-plan-assignments/n
 import workoutPlanClientRoutes from '../workout-plans/workout-plan.client.routes.js';
 import clientSubscriptionClientRoutes from '../client-subscriptions/client-subscription.client.routes.js';
 import clientAssessmentRoutes from '../client-assessments/client-assessment.routes.js';
+import trainingAssessmentRoutes from '../training-assessments/training-assessment.routes.js';
 import { createClientInvitation } from '../client-invitations/client-invitation.controller.js';
 import { validateCreateClientInvitation } from '../client-invitations/client-invitation.validator.js';
 
@@ -79,6 +80,7 @@ router.use('/:id/nutrition-plan-assignment', nutritionPlanAssignmentClientRoutes
 router.use('/:id/workout-plan-assignment', workoutPlanClientRoutes);
 router.use('/:id/subscription', clientSubscriptionClientRoutes);
 router.use('/:id/assessments', clientAssessmentRoutes);
+router.use('/:id/training-assessments', trainingAssessmentRoutes);
 
 router.post(
     '/:id/invitation',
