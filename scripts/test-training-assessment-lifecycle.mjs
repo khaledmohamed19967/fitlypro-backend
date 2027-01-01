@@ -94,6 +94,14 @@ mongoose.Query.prototype.exec = async function exec() {
         return options.lean ? { ...row } : Model.hydrate({ ...row });
     }
 
+    if (this.op === 'updateOne') {
+        const row = rows[0];
+        if (!row) return { matchedCount: 0, modifiedCount: 0 };
+        const next = applySet(row, this.getUpdate()?.$set);
+        table(Model).set(String(row._id), next);
+        return { matchedCount: 1, modifiedCount: 1 };
+    }
+
     if (this.op !== 'find' && this.op !== 'findOne') {
         throw new Error(`Unexpected in-memory operation ${this.op} on ${Model.modelName}`);
     }
@@ -904,6 +912,156 @@ try {
         assert.equal(res.json.data.assessment.answers.bodyComposition.currentWeightKg, 68.25);
         assert.equal(assignedUser.height, 190);
         assert.equal(assignedUser.currentWeight, 90);
+    });
+
+    await test('completion and correction sync height, weight, and experienceLevel while drafts and nulls preserve profile', async () => {
+        const assignedUser = table(User).get(assigned);
+        assignedUser.height = 175;
+        assignedUser.currentWeight = 75;
+        assignedUser.targetWeight = 70;
+        assignedUser.experienceLevel = 'beginner';
+
+        const draft = await send('POST', pathFor(assigned), owner, {
+            idempotencyKey: 'sync-draft-check-1',
+            answers: {
+                trainingBackground: { previousTrainingExperience: 'beginner' },
+                physicalAssessment: { mobilityFlexibility: 'good' },
+                bodyComposition: { heightCm: 182, currentWeightKg: 82, targetWeightKg: 76 },
+                trainingRecommendations: { recommendedTrainingLevel: 'intermediate' },
+            },
+        });
+        assert.equal(draft.status, 201, JSON.stringify(draft.json));
+        assert.equal(assignedUser.height, 175);
+        assert.equal(assignedUser.currentWeight, 75);
+        assert.equal(assignedUser.targetWeight, 70);
+        assert.equal(assignedUser.experienceLevel, 'beginner');
+
+        const completed = await send(
+            'POST',
+            `${pathFor(assigned, draft.json.data.assessment.id)}/complete`,
+            owner,
+            { revision: 1 }
+        );
+        assert.equal(completed.status, 200, JSON.stringify(completed.json));
+        assert.equal(table(User).get(assigned).height, 182);
+        assert.equal(table(User).get(assigned).currentWeight, 82);
+        assert.equal(table(User).get(assigned).targetWeight, 76);
+        assert.equal(table(User).get(assigned).experienceLevel, 'intermediate');
+
+        const correction = await send(
+            'POST',
+            `${pathFor(assigned, draft.json.data.assessment.id)}/corrections`,
+            owner,
+            {
+                answers: {
+                    bodyComposition: { heightCm: null, currentWeightKg: 80, targetWeightKg: null },
+                    trainingRecommendations: { recommendedTrainingLevel: 'advanced' },
+                },
+            }
+        );
+        assert.equal(correction.status, 201, JSON.stringify(correction.json));
+        assert.equal(table(User).get(assigned).height, 182);
+        assert.equal(table(User).get(assigned).currentWeight, 82);
+        assert.equal(table(User).get(assigned).targetWeight, 76);
+
+        const completedCorrection = await send(
+            'POST',
+            `${pathFor(assigned, correction.json.data.assessment.id)}/complete`,
+            owner,
+            { revision: 1 }
+        );
+        assert.equal(completedCorrection.status, 200, JSON.stringify(completedCorrection.json));
+        assert.equal(table(User).get(assigned).height, 182);
+        assert.equal(table(User).get(assigned).currentWeight, 80);
+        assert.equal(table(User).get(assigned).targetWeight, 76);
+        assert.equal(table(User).get(assigned).experienceLevel, 'advanced');
+
+        const targetUpdateCorrection = await send(
+            'POST',
+            `${pathFor(assigned, completedCorrection.json.data.assessment.id)}/corrections`,
+            owner,
+            {
+                answers: {
+                    bodyComposition: { targetWeightKg: 74 },
+                },
+            }
+        );
+        assert.equal(targetUpdateCorrection.status, 201, JSON.stringify(targetUpdateCorrection.json));
+        assert.equal(table(User).get(assigned).targetWeight, 76);
+
+        const completedTargetUpdate = await send(
+            'POST',
+            `${pathFor(assigned, targetUpdateCorrection.json.data.assessment.id)}/complete`,
+            owner,
+            { revision: 1 }
+        );
+        assert.equal(completedTargetUpdate.status, 200, JSON.stringify(completedTargetUpdate.json));
+        assert.equal(table(User).get(assigned).targetWeight, 74);
+    });
+
+    await test('transaction failure during profile sync rolls back assessment completion', async () => {
+        const draft = await send('POST', pathFor(assigned), owner, {
+            idempotencyKey: 'sync-tx-rollback-1',
+            answers: {
+                trainingBackground: { previousTrainingExperience: 'beginner' },
+                physicalAssessment: { mobilityFlexibility: 'good' },
+                bodyComposition: { heightCm: 185, currentWeightKg: 85 },
+            },
+        });
+        assert.equal(draft.status, 201, JSON.stringify(draft.json));
+        const assessmentId = draft.json.data.assessment.id;
+
+        const originalReadyState = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
+        const originalStartSession = mongoose.startSession;
+        const originalExec = mongoose.Query.prototype.exec;
+        let rolledBack = false;
+
+        Object.defineProperty(mongoose.connection, 'readyState', { value: 1, configurable: true });
+        mongoose.startSession = async () => ({
+            withTransaction: async (fn) => {
+                const snapshot = new Map(
+                    [...table(TrainingAssessment).entries()].map(([k, v]) => [k, { ...v }])
+                );
+                try {
+                    await fn();
+                } catch (err) {
+                    rolledBack = true;
+                    table(TrainingAssessment).clear();
+                    for (const [k, v] of snapshot.entries()) {
+                        table(TrainingAssessment).set(k, v);
+                    }
+                    throw err;
+                }
+            },
+            endSession: async () => {},
+        });
+        mongoose.Query.prototype.exec = async function mockedFailExec() {
+            if (this.model.modelName === 'User' && this.op === 'updateOne') {
+                throw new Error('Simulated User profile sync failure');
+            }
+            return originalExec.apply(this, arguments);
+        };
+
+        try {
+            const res = await send(
+                'POST',
+                `${pathFor(assigned, assessmentId)}/complete`,
+                owner,
+                { revision: 1 }
+            );
+            assert.equal(res.status, 500);
+            assert.equal(rolledBack, true);
+            const stored = table(TrainingAssessment).get(assessmentId);
+            assert.equal(stored.status, 'draft');
+        } finally {
+            mongoose.Query.prototype.exec = originalExec;
+            mongoose.startSession = originalStartSession;
+            if (originalReadyState) {
+                Object.defineProperty(mongoose.connection, 'readyState', originalReadyState);
+            } else {
+                delete mongoose.connection.readyState;
+            }
+        }
     });
 } finally {
     await new Promise((resolve) => server.close(resolve));
