@@ -11,6 +11,16 @@ export const TRAINING_ASSESSMENT_INCOMPLETE = 'INCOMPLETE_TRAINING_ASSESSMENT';
 export const TRAINING_ASSESSMENT_TEXT_MAX_LENGTH = 500;
 export const TRAINING_ASSESSMENT_NOTES_MAX_LENGTH = 1000;
 
+export const TRAINING_ASSESSMENT_HEIGHT_CM_MIN = 50;
+export const TRAINING_ASSESSMENT_HEIGHT_CM_MAX = 250;
+export const TRAINING_ASSESSMENT_WEIGHT_KG_MIN = 20;
+export const TRAINING_ASSESSMENT_WEIGHT_KG_MAX = 300;
+export const TRAINING_ASSESSMENT_BODY_FAT_PERCENT_MAX = 70;
+export const TRAINING_ASSESSMENT_SKELETAL_MUSCLE_MASS_KG_MAX = 150;
+export const TRAINING_ASSESSMENT_TOTAL_BODY_WATER_L_MAX = 100;
+export const TRAINING_ASSESSMENT_TORSO_CIRCUMFERENCE_CM_MAX = 250;
+export const TRAINING_ASSESSMENT_LIMB_CIRCUMFERENCE_CM_MAX = 150;
+
 export const TRAINING_ASSESSMENT_PREVIOUS_EXPERIENCE = Object.freeze([
     'none',
     'beginner',
@@ -93,6 +103,33 @@ export const TRAINING_ASSESSMENT_SECTIONS = Object.freeze([
     'trainingLimitations',
     'trainingRecommendations',
     'trainerEvaluation',
+    'bodyComposition',
+]);
+
+export const BODY_COMPOSITION_NUMERIC_FIELDS = Object.freeze([
+    'heightCm',
+    'currentWeightKg',
+    'bodyFatPercent',
+    'skeletalMuscleMassKg',
+    'totalBodyWaterL',
+    'visceralFatLevel',
+    'waistCm',
+    'hipCm',
+    'chestCm',
+    'rightArmCm',
+    'leftArmCm',
+    'rightThighCm',
+    'leftThighCm',
+    'rightCalfCm',
+    'leftCalfCm',
+    'targetWeightKg',
+    'targetBodyFatPercent',
+    'targetSkeletalMuscleMassKg',
+]);
+
+export const BODY_COMPOSITION_TEXT_FIELDS = Object.freeze([
+    'bodyCompositionAssessment',
+    'measurementNotes',
 ]);
 
 export const TRAINING_BACKGROUND_FIELDS = Object.freeze([
@@ -147,6 +184,28 @@ export const emptyTrainingAssessmentAnswers = () => ({
         keyStrengths: '',
         areasForImprovement: '',
         finalNotes: '',
+    },
+    bodyComposition: {
+        heightCm: null,
+        currentWeightKg: null,
+        bodyFatPercent: null,
+        skeletalMuscleMassKg: null,
+        totalBodyWaterL: null,
+        visceralFatLevel: null,
+        waistCm: null,
+        hipCm: null,
+        chestCm: null,
+        rightArmCm: null,
+        leftArmCm: null,
+        rightThighCm: null,
+        leftThighCm: null,
+        rightCalfCm: null,
+        leftCalfCm: null,
+        targetWeightKg: null,
+        targetBodyFatPercent: null,
+        targetSkeletalMuscleMassKg: null,
+        bodyCompositionAssessment: '',
+        measurementNotes: '',
     },
 });
 

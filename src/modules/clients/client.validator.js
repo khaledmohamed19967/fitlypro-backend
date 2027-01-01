@@ -188,6 +188,7 @@ export const validateCreateClient = Joi.object({
         }),
 
     allergyOptionIds: healthOptionIdList,
+    allergies: nutritionStringList,
     dietaryRestrictionOptionIds: healthOptionIdList,
     avatarUploadId: avatarUploadIdSchema.allow(null).optional(),
 }).custom((value, helpers) =>

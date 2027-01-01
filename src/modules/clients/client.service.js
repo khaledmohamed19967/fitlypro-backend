@@ -22,7 +22,9 @@ import {
 import {
     enrichClientPublicProfileWithInjuryAreas,
     validateHealthOptionIdsForCategory,
+    validateMedicalConditionRules,
 } from '../health-reference/health-reference.helpers.js';
+import { normalizeNutritionAllergySelection } from '../health-reference/allergy-selection.js';
 import NutritionProfile from '../nutrition-profiles/nutrition-profile.model.js';
 import nutritionProfileService, {
     prepareNutritionProfileUpsert,
@@ -230,6 +232,23 @@ const applyMedicalConditionUpdates = async (
         client.medicalConditionOptionIds = mapInjuryAreaIdsToObjectIds(validated ?? []);
     }
 
+    if (medicalConditionOptionIds !== undefined || medicalConditionOther !== undefined) {
+        const effectiveOptionIds = (client.medicalConditionOptionIds ?? []).map((id) =>
+            id.toString()
+        );
+        const effectiveOther =
+            medicalConditionOther !== undefined
+                ? medicalConditionOther === '' || medicalConditionOther == null
+                    ? null
+                    : String(medicalConditionOther).trim()
+                : client.medicalConditionOther ?? null;
+        await validateMedicalConditionRules({
+            optionIds: effectiveOptionIds,
+            otherText: effectiveOther,
+            session,
+        });
+    }
+
     if (medicalConditionOther !== undefined) {
         client.medicalConditionOther =
             medicalConditionOther === '' || medicalConditionOther == null
@@ -276,6 +295,7 @@ const applyClientUserUpdates = async (client, updateData, session) => {
 const createClient = async (clientData, trainerId, locale) => {
     const {
         allergyOptionIds,
+        allergies,
         dietaryRestrictionOptionIds,
         injuryAreaOptionIds,
         injuryDetails,
@@ -334,22 +354,40 @@ const createClient = async (clientData, trainerId, locale) => {
         existingIds: [],
         fieldName: 'medicalConditionOptionIds',
     });
+    if (validatedMedicalConditionIds !== undefined || medicalConditionOther !== undefined) {
+        await validateMedicalConditionRules({
+            optionIds: validatedMedicalConditionIds ?? [],
+            otherText: medicalConditionOther,
+        });
+    }
 
     const nutritionCreateBody = {};
     if (allergyOptionIds !== undefined) {
         nutritionCreateBody.allergyOptionIds = allergyOptionIds;
     }
+    if (allergies !== undefined) {
+        nutritionCreateBody.allergies = allergies;
+    }
     if (dietaryRestrictionOptionIds !== undefined) {
         nutritionCreateBody.dietaryRestrictionOptionIds = dietaryRestrictionOptionIds;
     }
 
-    if (nutritionCreateBody.allergyOptionIds !== undefined) {
-        await validateHealthOptionIdsForCategory({
-            category: 'allergy',
-            requestedIds: nutritionCreateBody.allergyOptionIds,
+    if (
+        nutritionCreateBody.allergyOptionIds !== undefined ||
+        nutritionCreateBody.allergies !== undefined
+    ) {
+        const normalized = await normalizeNutritionAllergySelection({
+            allergyOptionIds: nutritionCreateBody.allergyOptionIds,
+            allergies: nutritionCreateBody.allergies,
             existingIds: [],
             fieldName: 'allergyOptionIds',
         });
+        if (normalized.allergyOptionIds !== undefined) {
+            nutritionCreateBody.allergyOptionIds = normalized.allergyOptionIds;
+        }
+        if (normalized.allergies !== undefined) {
+            nutritionCreateBody.allergies = normalized.allergies;
+        }
     }
     if (nutritionCreateBody.dietaryRestrictionOptionIds !== undefined) {
         await validateHealthOptionIdsForCategory({

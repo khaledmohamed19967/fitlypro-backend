@@ -335,8 +335,15 @@ const createOrRecoverClient = async (request) => {
 const ensureNutritionProfile = async (request, user, createdInThisCall) => {
     const allergyOptionIds = idList(request.allergyOptionIds);
     const dietaryRestrictionOptionIds = idList(request.dietaryRestrictionOptionIds);
+    const allergies = Array.isArray(request.allergies)
+        ? request.allergies.map((value) => String(value).trim()).filter(Boolean)
+        : [];
 
-    if (allergyOptionIds.length === 0 && dietaryRestrictionOptionIds.length === 0) {
+    if (
+        allergyOptionIds.length === 0 &&
+        dietaryRestrictionOptionIds.length === 0 &&
+        allergies.length === 0
+    ) {
         return;
     }
 
@@ -348,6 +355,9 @@ const ensureNutritionProfile = async (request, user, createdInThisCall) => {
     const body = {};
     if (allergyOptionIds.length > 0) {
         body.allergyOptionIds = allergyOptionIds;
+    }
+    if (allergies.length > 0) {
+        body.allergies = allergies;
     }
     if (dietaryRestrictionOptionIds.length > 0) {
         body.dietaryRestrictionOptionIds = dietaryRestrictionOptionIds;
@@ -1043,6 +1053,7 @@ const mapDetailItem = async (doc, invitation, locale) => {
             ),
             allergyOptionIds,
             allergyOptions: mapOrderedHealthOptions(allergyOptionIds, optionMap, locale),
+            allergies: Array.isArray(doc.allergies) ? [...doc.allergies] : [],
             dietaryRestrictionOptionIds,
             dietaryRestrictionOptions: mapOrderedHealthOptions(
                 dietaryRestrictionOptionIds,

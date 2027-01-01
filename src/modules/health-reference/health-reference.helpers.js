@@ -3,9 +3,15 @@ import HealthReferenceOption from './health-reference.model.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { HEALTH_REFERENCE_CATEGORIES } from './health-reference.constants.js';
 import {
+    CANONICAL_ALLERGY_NONE,
+    CANONICAL_ALLERGY_OTHER,
+    CANONICAL_ALLERGY_SPECIAL_CODE_SET,
+} from './canonical-allergy-options.js';
+import {
     HEALTH_REFERENCE_DEFAULT_LOCALE,
     localizeHealthReferenceLabel,
 } from './health-reference.locale.js';
+import { HEALTH_REFERENCE_SEED_OPTIONS } from './health-reference.seed-data.js';
 
 export const isValidObjectId = (id) =>
     mongoose.Types.ObjectId.isValid(id) &&
@@ -98,14 +104,19 @@ export const mapOrderedHealthOptions = (
 /**
  * Load options by id into a Map keyed by id string.
  * @param {string[]} ids
+ * @param {import('mongoose').ClientSession} [session]
  */
-export const loadHealthOptionsMap = async (ids) => {
+export const loadHealthOptionsMap = async (ids, session) => {
     const unique = dedupeObjectIdStrings(ids);
     if (unique.length === 0) {
         return new Map();
     }
 
-    const docs = await HealthReferenceOption.find({ _id: { $in: unique } });
+    let query = HealthReferenceOption.find({ _id: { $in: unique } });
+    if (session) {
+        query = query.session(session);
+    }
+    const docs = await query;
     const map = new Map();
     for (const doc of docs) {
         map.set(doc._id.toString(), doc);
@@ -262,6 +273,69 @@ export const enrichClientPublicProfileWithInjuryAreas = async (
         injuryAreaOptions,
         medicalConditionOptions,
     };
+};
+
+export const validateMedicalConditionRules = async ({
+    optionIds = [],
+    otherText = null,
+    fieldName = 'medicalConditionOptionIds',
+    otherFieldName = 'medicalConditionOther',
+    session,
+}) => {
+    const normalizedOther =
+        otherText === '' || otherText == null ? '' : String(otherText).trim();
+
+    if (normalizedOther) {
+        const canonicalLabels = new Set();
+        for (const item of HEALTH_REFERENCE_SEED_OPTIONS) {
+            if (item.category !== 'medical_condition') continue;
+            if (item.label) canonicalLabels.add(item.label.trim().toLowerCase());
+            if (item.labelAr) canonicalLabels.add(item.labelAr.trim().toLowerCase());
+        }
+        if (canonicalLabels.has(normalizedOther.toLowerCase())) {
+            throw new ApiError(400, 'Validation failed', [
+                {
+                    field: otherFieldName,
+                    message:
+                        'Known medical condition labels cannot be stored in medicalConditionOther',
+                },
+            ]);
+        }
+    }
+
+    const ids = dedupeObjectIdStrings(optionIds);
+    if (ids.length === 0) {
+        return;
+    }
+
+    const optionsById = await loadHealthOptionsMap(ids, session);
+    const hasNoneBaseline = ids.some(
+        (id) => optionsById.get(id)?.code === 'none_healthy_baseline'
+    );
+
+    if (!hasNoneBaseline) {
+        return;
+    }
+
+    if (ids.length > 1) {
+        throw new ApiError(400, 'Validation failed', [
+            {
+                field: fieldName,
+                message:
+                    'None reported cannot be combined with other medical conditions',
+            },
+        ]);
+    }
+
+    if (normalizedOther) {
+        throw new ApiError(400, 'Validation failed', [
+            {
+                field: otherFieldName,
+                message:
+                    'None reported cannot be combined with custom medical condition text',
+            },
+        ]);
+    }
 };
 
 export { HEALTH_REFERENCE_CATEGORIES };

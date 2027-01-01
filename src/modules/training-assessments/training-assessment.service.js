@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import TrainingAssessment from './training-assessment.model.js';
+import User from '../users/user.model.js';
 import {
     buildTrainingAssessmentAnswerSet,
     mapTrainingAssessmentAnswers,
@@ -281,6 +282,49 @@ const completedMutationMiss = async (clientId, assessmentId, expectedRevision) =
     ]);
 };
 
+const buildProfileSyncPatch = (answers) => {
+    const patch = {};
+    const heightCm = answers?.bodyComposition?.heightCm;
+    if (heightCm !== null && heightCm !== undefined) {
+        patch.height = heightCm;
+    }
+    const currentWeightKg = answers?.bodyComposition?.currentWeightKg;
+    if (currentWeightKg !== null && currentWeightKg !== undefined) {
+        patch.currentWeight = currentWeightKg;
+    }
+    const targetWeightKg = answers?.bodyComposition?.targetWeightKg;
+    if (targetWeightKg !== null && targetWeightKg !== undefined) {
+        patch.targetWeight = targetWeightKg;
+    }
+    const recommendedTrainingLevel =
+        answers?.trainingRecommendations?.recommendedTrainingLevel;
+    if (
+        recommendedTrainingLevel !== null &&
+        recommendedTrainingLevel !== undefined &&
+        recommendedTrainingLevel !== ''
+    ) {
+        patch.experienceLevel = recommendedTrainingLevel;
+    }
+    return patch;
+};
+
+const syncClientProfileFromTrainingAssessment = async (
+    clientId,
+    answers,
+    session
+) => {
+    const patch = buildProfileSyncPatch(answers);
+    if (Object.keys(patch).length === 0) {
+        return;
+    }
+
+    await User.updateOne(
+        { _id: clientId, role: 'client' },
+        { $set: patch },
+        { session, runValidators: true }
+    );
+};
+
 const completeTrainingAssessment = async (
     clientId,
     assessmentId,
@@ -320,26 +364,55 @@ const completeTrainingAssessment = async (
     const nextAnswers = mergeTrainingAssessmentAnswers(current.answers, body?.answers);
     assertCompletionReady(nextAnswers);
 
-    const completed = await TrainingAssessment.findOneAndUpdate(
-        {
-            _id: assessmentId,
-            clientId,
-            status: 'draft',
-            ...draftRevisionFilter(expectedRevision),
-        },
-        {
-            $set: {
-                ...buildTrainingAssessmentAnswerSet(body?.answers),
-                status: 'completed',
-                completedAt: new Date(),
-                revision: expectedRevision + 1,
-            },
-        },
-        { returnDocument: 'after', runValidators: true }
-    );
+    const runCompletion = async (session = null) => {
+        const updateOptions = { returnDocument: 'after', runValidators: true };
+        if (session) {
+            updateOptions.session = session;
+        }
 
-    if (!completed) {
-        await completedMutationMiss(clientId, assessmentId, expectedRevision);
+        const updated = await TrainingAssessment.findOneAndUpdate(
+            {
+                _id: assessmentId,
+                clientId,
+                status: 'draft',
+                ...draftRevisionFilter(expectedRevision),
+            },
+            {
+                $set: {
+                    ...buildTrainingAssessmentAnswerSet(body?.answers),
+                    status: 'completed',
+                    completedAt: new Date(),
+                    revision: expectedRevision + 1,
+                },
+            },
+            updateOptions
+        );
+
+        if (!updated) {
+            await completedMutationMiss(clientId, assessmentId, expectedRevision);
+        }
+
+        await syncClientProfileFromTrainingAssessment(
+            clientId,
+            nextAnswers,
+            session
+        );
+
+        return updated;
+    };
+
+    let completed = null;
+    if (mongoose.connection?.readyState === 1) {
+        const session = await mongoose.startSession();
+        try {
+            await session.withTransaction(async () => {
+                completed = await runCompletion(session);
+            });
+        } finally {
+            await session.endSession();
+        }
+    } else {
+        completed = await runCompletion(null);
     }
 
     return mapTrainingAssessmentToPublic(completed);

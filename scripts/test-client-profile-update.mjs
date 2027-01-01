@@ -86,9 +86,9 @@ async function main() {
         code: 'peanuts',
         status: 'active',
     });
-    const leftKnee = await HealthReferenceOption.findOne({
+    const knee = await HealthReferenceOption.findOne({
         category: 'body_area',
-        code: 'left_knee',
+        code: 'knee',
         status: 'active',
     });
     const halal = await HealthReferenceOption.findOne({
@@ -97,8 +97,8 @@ async function main() {
         status: 'active',
     });
 
-    if (!peanut || !leftKnee || !halal) {
-        throw new Error('Seed health reference options (peanuts, left_knee, halal) required');
+    if (!peanut || !knee || !halal) {
+        throw new Error('Seed health reference options (peanuts, knee, halal) required');
     }
 
     const created = await clientService.createClient(
@@ -240,7 +240,7 @@ async function main() {
         created.id,
         {
             medicalConditions: 'Asthma',
-            injuryAreaOptionIds: [leftKnee._id.toString()],
+            injuryAreaOptionIds: [knee._id.toString()],
             injuryDetails: 'Mild discomfort',
         },
         trainerA._id.toString()
@@ -290,7 +290,7 @@ async function main() {
     );
     if (
         detailComplete.injuryAreaOptions?.length === 1 &&
-        detailComplete.injuryAreaOptions[0]?.id === leftKnee._id.toString() &&
+        detailComplete.injuryAreaOptions[0]?.id === knee._id.toString() &&
         detailComplete.allergyOptions?.length === 2 &&
         detailComplete.dietaryRestrictionOptions?.length === 1 &&
         detailComplete.allergyOptions.every(

@@ -14,6 +14,15 @@ import {
     loadClientForCoachMutation,
 } from '../clients/client.access.js';
 import { ApiError } from '../../utils/ApiError.js';
+import {
+    assessmentAllergiesRequireSync,
+    assessmentInjuriesRequireSync,
+    resolveAssessmentAllergyProfileUpdate,
+    resolveAssessmentInjuryProfileUpdate,
+    restoreClientProfileHealth,
+    snapshotClientProfileHealth,
+    syncClientProfileFromCompletedAssessment,
+} from './client-assessment.profile-sync.js';
 
 const isValidAssessmentObjectId = (assessmentId) =>
     mongoose.Types.ObjectId.isValid(assessmentId) &&
@@ -306,19 +315,23 @@ const completedMutationMiss = async (clientId, assessmentId, expectedRevision) =
  * @param {object} body
  * @param {string} trainerId
  */
-const completeClientAssessment = async (
+const assessmentTransactionsSupported = () => {
+    let topologyType;
+    try {
+        topologyType = mongoose.connection.getClient()?.topology?.description?.type;
+    } catch {
+        topologyType = null;
+    }
+    return ['ReplicaSetWithPrimary', 'Sharded'].includes(topologyType);
+};
+
+const completeDraftAssessment = async ({
     clientId,
     assessmentId,
     body,
-    trainerId
-) => {
-    await loadActiveOwnedClient(clientId, trainerId);
-
-    if (!isValidAssessmentObjectId(assessmentId)) {
-        throw new ApiError(400, 'Invalid assessment ID');
-    }
-
-    const expectedRevision = body.revision;
+    expectedRevision,
+    session,
+}) => {
     const completed = await ClientAssessment.findOneAndUpdate(
         {
             _id: assessmentId,
@@ -334,14 +347,138 @@ const completeClientAssessment = async (
                 revision: expectedRevision + 1,
             },
         },
-        { returnDocument: 'after', runValidators: true }
+        {
+            returnDocument: 'after',
+            runValidators: true,
+            ...(session ? { session } : {}),
+        }
     );
 
     if (!completed) {
         await completedMutationMiss(clientId, assessmentId, expectedRevision);
     }
 
-    return mapClientAssessmentToPublic(completed);
+    return completed;
+};
+
+const revertCompletedAssessment = async ({
+    clientId,
+    assessmentId,
+    expectedRevision,
+}) => {
+    await ClientAssessment.findOneAndUpdate(
+        {
+            _id: assessmentId,
+            clientId,
+            status: 'completed',
+        },
+        {
+            $set: {
+                status: 'draft',
+                completedAt: null,
+                revision: expectedRevision,
+            },
+        }
+    );
+};
+
+const completeClientAssessment = async (
+    clientId,
+    assessmentId,
+    body,
+    trainerId
+) => {
+    const client = await loadActiveOwnedClient(clientId, trainerId);
+
+    if (!isValidAssessmentObjectId(assessmentId)) {
+        throw new ApiError(400, 'Invalid assessment ID');
+    }
+
+    const expectedRevision = body.revision;
+    const draft = await ClientAssessment.findOne({
+        _id: assessmentId,
+        clientId,
+    }).lean();
+
+    if (!draft) {
+        throw new ApiError(404, 'Assessment not found');
+    }
+
+    const mergedAnswers = mergeClientAssessmentAnswers(draft.answers, body?.answers);
+    const needsProfileSync =
+        assessmentInjuriesRequireSync(mergedAnswers) ||
+        assessmentAllergiesRequireSync(mergedAnswers);
+
+    if (needsProfileSync) {
+        if (assessmentInjuriesRequireSync(mergedAnswers)) {
+            await resolveAssessmentInjuryProfileUpdate(mergedAnswers);
+        }
+        if (assessmentAllergiesRequireSync(mergedAnswers)) {
+            await resolveAssessmentAllergyProfileUpdate(mergedAnswers);
+        }
+    }
+
+    let completedByThisRequest = false;
+    const persistCompletion = async (session) => {
+        const currentClient = session
+            ? await loadClientForCoachMutation(clientId, trainerId, { session })
+            : client;
+        const completed = await completeDraftAssessment({
+            clientId,
+            assessmentId,
+            body,
+            expectedRevision,
+            session,
+        });
+        completedByThisRequest = true;
+        if (needsProfileSync) {
+            await syncClientProfileFromCompletedAssessment({
+                client: currentClient,
+                trainerId,
+                answers: mergeClientAssessmentAnswers(completed.answers, null),
+                session,
+            });
+        }
+        return completed;
+    };
+
+    if (assessmentTransactionsSupported()) {
+        let session;
+        try {
+            session = await mongoose.startSession();
+            let completed;
+            await session.withTransaction(async () => {
+                completed = await persistCompletion(session);
+            });
+            return mapClientAssessmentToPublic(completed);
+        } finally {
+            try {
+                await session?.endSession();
+            } catch {
+                // Keep the completion result if session cleanup fails.
+            }
+        }
+    }
+
+    const snapshot = needsProfileSync ? await snapshotClientProfileHealth(client) : null;
+    try {
+        const completed = await persistCompletion();
+        return mapClientAssessmentToPublic(completed);
+    } catch (error) {
+        if (needsProfileSync && completedByThisRequest) {
+            try {
+                await restoreClientProfileHealth(client, trainerId, snapshot);
+                await revertCompletedAssessment({
+                    clientId,
+                    assessmentId,
+                    expectedRevision,
+                });
+            } catch {
+                // Keep the original completion/sync error.
+            }
+        }
+        throw error;
+    }
 };
 
 /**

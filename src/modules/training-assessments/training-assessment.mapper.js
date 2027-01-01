@@ -1,7 +1,10 @@
 import {
+    BODY_COMPOSITION_NUMERIC_FIELDS,
     TRAINING_ASSESSMENT_SECTIONS,
     emptyTrainingAssessmentAnswers,
 } from './training-assessment.constants.js';
+
+const BODY_COMPOSITION_NUMERIC_FIELD_SET = new Set(BODY_COMPOSITION_NUMERIC_FIELDS);
 
 const toIdString = (id) => (id != null ? (id.toString?.() ?? String(id)) : null);
 
@@ -17,11 +20,16 @@ const toPlainObject = (doc) =>
 const mapOptionalString = (value, fallback = '') =>
     typeof value === 'string' ? value : fallback;
 
+const mapOptionalNumber = (value) =>
+    typeof value === 'number' && Number.isFinite(value) ? value : null;
+
 const mapSection = (source, emptySection) => {
     const input = source && typeof source === 'object' ? source : {};
     const mapped = {};
     for (const [key, fallback] of Object.entries(emptySection)) {
-        if (fallback === null) {
+        if (BODY_COMPOSITION_NUMERIC_FIELD_SET.has(key)) {
+            mapped[key] = mapOptionalNumber(input[key]);
+        } else if (fallback === null) {
             mapped[key] = input[key] ?? null;
         } else {
             mapped[key] = mapOptionalString(input[key], fallback);

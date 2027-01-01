@@ -49,7 +49,7 @@ check('every seed option has an Arabic label', () => {
         Object.keys(HEALTH_REFERENCE_ARABIC_LABELS).length,
         HEALTH_REFERENCE_SEED_OPTIONS.length
     );
-    assert.equal(HEALTH_REFERENCE_SEED_OPTIONS.length, 49);
+    assert.equal(HEALTH_REFERENCE_SEED_OPTIONS.length, 39);
 });
 
 check('English mapping preserves stored labels and stable codes', () => {
@@ -59,7 +59,7 @@ check('English mapping preserves stored labels and stable codes', () => {
         'en'
     );
     assert.equal(mapped.code, 'peanuts');
-    assert.equal(mapped.label, 'Peanut Allergy');
+    assert.equal(mapped.label, 'Peanuts');
     assert.equal(mapped.category, 'allergy');
 });
 
@@ -136,7 +136,7 @@ check('ordered hydration localizes labels and keeps ids', () => {
     const arabic = mapOrderedHealthOptions(['abc'], byId, 'ar');
     assert.equal(arabic[0].id, 'abc');
     assert.equal(arabic[0].code, 'peanuts');
-    assert.equal(arabic[0].label, 'حساسية الفول السوداني');
+    assert.equal(arabic[0].label, 'فول سوداني');
 });
 
 check('legacy unmapped matching still uses stored English labels', () => {

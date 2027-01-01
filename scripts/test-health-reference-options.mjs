@@ -84,15 +84,15 @@ async function main() {
         category: 'dietary_restriction',
         code: 'halal',
     });
-    const leftKnee = await HealthReferenceOption.findOne({
+    const knee = await HealthReferenceOption.findOne({
         category: 'body_area',
-        code: 'left_knee',
+        code: 'knee',
     });
 
-    if (peanut && shellfish && halal && leftKnee) {
-        pass('Seed options present (peanuts, shellfish, halal, left_knee)');
+    if (peanut && shellfish && halal && knee) {
+        pass('Seed options present (peanuts, shellfish, halal, knee)');
     } else {
-        fail('Seed options present (peanuts, shellfish, halal, left_knee)', 'missing catalog rows');
+        fail('Seed options present (peanuts, shellfish, halal, knee)', 'missing catalog rows');
     }
 
     // --- List service: category + ordering ---
@@ -129,7 +129,7 @@ async function main() {
     try {
         await validateHealthOptionIdsForCategory({
             category: 'allergy',
-            requestedIds: [leftKnee._id.toString()],
+            requestedIds: [knee._id.toString()],
             existingIds: [],
             fieldName: 'allergyOptionIds',
         });
@@ -213,7 +213,7 @@ async function main() {
             email: `health-client-${suffix}@test.com`,
             password,
             primaryFitnessGoal: 'general_fitness',
-            injuryAreaOptionIds: [leftKnee._id.toString()],
+            injuryAreaOptionIds: [knee._id.toString()],
             injuryDetails: 'Avoid deep flexion',
             allergyOptionIds: [peanut._id.toString()],
             dietaryRestrictionOptionIds: [halal._id.toString()],
@@ -222,7 +222,7 @@ async function main() {
     );
 
     if (
-        created.injuryAreaOptions?.[0]?.code === 'left_knee' &&
+        created.injuryAreaOptions?.[0]?.code === 'knee' &&
         created.injuryDetails === 'Avoid deep flexion'
     ) {
         pass('Create client with body-area IDs + injuryDetails');
@@ -267,7 +267,7 @@ async function main() {
 
     const updated = await clientService.updateClient(
         created.id,
-        { injuryAreaOptionIds: [leftKnee._id.toString()] },
+        { injuryAreaOptionIds: [knee._id.toString()] },
         trainerA._id.toString()
     );
     if (updated.injuryAreaOptions?.length === 1) {

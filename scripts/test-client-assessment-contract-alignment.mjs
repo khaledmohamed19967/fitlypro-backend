@@ -12,6 +12,8 @@ import config from '../src/config/index.js';
 import app from '../src/app.js';
 import User from '../src/modules/users/user.model.js';
 import ClientAssessment from '../src/modules/client-assessments/client-assessment.model.js';
+import HealthReferenceOption from '../src/modules/health-reference/health-reference.model.js';
+import { CANONICAL_INJURY_CATALOG_CODES } from '../src/modules/health-reference/canonical-injury-options.js';
 import {
     CLIENT_ASSESSMENT_ADDITIONAL_GOALS,
     CLIENT_ASSESSMENT_ALLERGIES_DETAILS_MAX_LENGTH,
@@ -196,6 +198,23 @@ const owner = addUser('trainer');
 const other = addUser('trainer');
 const assigned = addUser('client', { trainer: owner });
 const deactivated = addUser('client', { trainer: owner, isActive: false });
+
+for (const code of CANONICAL_INJURY_CATALOG_CODES) {
+    put(HealthReferenceOption, {
+        category: 'body_area',
+        code,
+        label: code,
+        status: 'active',
+        sortOrder: 1,
+    });
+}
+put(HealthReferenceOption, {
+    category: 'allergy',
+    code: 'peanuts',
+    label: 'Peanut Allergy',
+    status: 'active',
+    sortOrder: 1,
+});
 
 const currentFrontendAnswers = () => ({
     ...emptyClientAssessmentAnswers(),

@@ -10,7 +10,11 @@ import {
 } from './client-prospect-invitation.helpers.js';
 import ClientRegistrationRequest from '../client-registration-requests/client-registration-request.model.js';
 import { CLIENT_REGISTRATION_REQUEST_STATUS } from '../client-registration-requests/client-registration-request.constants.js';
-import { validateHealthOptionIdsForCategory } from '../health-reference/health-reference.helpers.js';
+import {
+    validateHealthOptionIdsForCategory,
+    validateMedicalConditionRules,
+} from '../health-reference/health-reference.helpers.js';
+import { validateAllergyCatalogSelection } from '../health-reference/allergy-selection.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { AVATAR_UPLOAD_SCOPES } from '../avatars/avatar-upload.constants.js';
 import {
@@ -314,12 +318,13 @@ const validateProspectHealthOptionIds = async (payload) => {
         fieldName: 'injuryAreaOptionIds',
     });
 
-    const allergyOptionIds = await validateHealthOptionIdsForCategory({
-        category: 'allergy',
+    const allergySelection = await validateAllergyCatalogSelection({
         requestedIds: payload.allergyOptionIds,
+        customAllergies: payload.allergies,
         existingIds: [],
         fieldName: 'allergyOptionIds',
     });
+    const allergyOptionIds = allergySelection.allergyOptionIds;
 
     const dietaryRestrictionOptionIds = await validateHealthOptionIdsForCategory({
         category: 'dietary_restriction',
@@ -334,6 +339,15 @@ const validateProspectHealthOptionIds = async (payload) => {
         existingIds: [],
         fieldName: 'medicalConditionOptionIds',
     });
+    if (
+        medicalConditionOptionIds !== undefined ||
+        payload.medicalConditionOther !== undefined
+    ) {
+        await validateMedicalConditionRules({
+            optionIds: medicalConditionOptionIds ?? [],
+            otherText: payload.medicalConditionOther,
+        });
+    }
 
     return {
         injuryAreaOptionIds,
@@ -483,6 +497,9 @@ const registerFromProspectInvitation = async (rawToken, registrationData) => {
                 healthIds.allergyOptionIds !== undefined
                     ? healthIds.allergyOptionIds
                     : [],
+            allergies: Array.isArray(registrationData.allergies)
+                ? registrationData.allergies
+                : [],
             dietaryRestrictionOptionIds:
                 healthIds.dietaryRestrictionOptionIds !== undefined
                     ? healthIds.dietaryRestrictionOptionIds
