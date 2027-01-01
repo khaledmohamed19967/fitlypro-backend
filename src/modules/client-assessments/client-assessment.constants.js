@@ -1,3 +1,5 @@
+import { CANONICAL_INJURY_VALUES } from '../health-reference/canonical-injury-options.js';
+
 /** Closed answer values shared with the frontend assessment form. */
 
 export const CLIENT_ASSESSMENT_STATUSES = Object.freeze(['draft', 'completed']);
@@ -75,20 +77,7 @@ export const CLIENT_ASSESSMENT_SYMPTOMS = Object.freeze([
     ...CLIENT_ASSESSMENT_LEGACY_SYMPTOMS,
 ]);
 
-export const CLIENT_ASSESSMENT_INJURIES = Object.freeze([
-    'none',
-    'neck',
-    'shoulder',
-    'upper_back',
-    'lower_back',
-    'elbow',
-    'wrist',
-    'hip',
-    'knee',
-    'ankle',
-    'foot',
-    'other',
-]);
+export const CLIENT_ASSESSMENT_INJURIES = CANONICAL_INJURY_VALUES;
 
 export const CLIENT_ASSESSMENT_PRIMARY_GOAL_OTHER_MAX_LENGTH = 200;
 export const CLIENT_ASSESSMENT_SYMPTOMS_OTHER_MAX_LENGTH = 200;

@@ -241,6 +241,15 @@ try {
             Object.keys(detail.json.data.assessment.answers),
             Object.keys(emptyTrainingAssessmentAnswers())
         );
+        assert.deepEqual(
+            Object.keys(detail.json.data.assessment.answers.bodyComposition),
+            Object.keys(emptyTrainingAssessmentAnswers().bodyComposition)
+        );
+        assert.equal(detail.json.data.assessment.answers.bodyComposition.heightCm, null);
+        assert.equal(
+            detail.json.data.assessment.answers.bodyComposition.measurementNotes,
+            ''
+        );
     });
 } finally {
     await new Promise((resolve) => server.close(resolve));

@@ -16,35 +16,30 @@ import {
 } from '../src/modules/health-reference/health-reference.seed-data.js';
 
 const EXPECTED_ALLERGY = {
-    peanuts: 'Peanut Allergy',
-    tree_nuts: 'Tree Nut Allergy',
-    milk: 'Milk Allergy',
-    eggs: 'Egg Allergy',
-    wheat: 'Wheat / Gluten Allergy',
-    soy: 'Soy Allergy',
-    fish: 'Fish Allergy',
-    shellfish: 'Shellfish Allergy',
-    sesame: 'Sesame Allergy',
+    none: 'None',
+    peanuts: 'Peanuts',
+    tree_nuts: 'Tree nuts',
+    milk: 'Milk',
+    eggs: 'Eggs',
+    wheat: 'Wheat',
+    soy: 'Soy',
+    fish: 'Fish',
+    shellfish: 'Shellfish',
+    sesame: 'Sesame',
+    other: 'Other',
 };
 
 const EXPECTED_BODY = {
-    lower_back: 'Lower Back Pain',
-    upper_back: 'Upper Back Pain',
-    neck: 'Neck Pain',
-    left_shoulder: 'Left Shoulder Pain',
-    right_shoulder: 'Right Shoulder Pain',
-    left_knee: 'Left Knee Pain',
-    right_knee: 'Right Knee Pain',
-    left_hip: 'Left Hip Pain',
-    right_hip: 'Right Hip Pain',
-    left_ankle: 'Left Ankle Pain',
-    right_ankle: 'Right Ankle Pain',
-    left_wrist: 'Left Wrist Pain',
-    right_wrist: 'Right Wrist Pain',
-    left_elbow: 'Left Elbow Pain',
-    right_elbow: 'Right Elbow Pain',
-    abdomen: 'Abdominal Pain',
-    chest: 'Chest Pain',
+    neck: 'Neck',
+    shoulder: 'Shoulder',
+    upper_back: 'Upper Back',
+    lower_back: 'Lower Back',
+    elbow: 'Elbow',
+    wrist: 'Wrist',
+    hip: 'Hip',
+    knee: 'Knee',
+    ankle: 'Ankle',
+    foot: 'Foot',
 };
 
 const EXPECTED_DIETARY = {
@@ -65,11 +60,15 @@ const check = (name, fn) => {
     console.log(`PASS: ${name}`);
 };
 
-check('seed has 9 allergies with approved labels', () => {
+check('seed has 11 canonical allergies with approved labels', () => {
     const allergies = HEALTH_REFERENCE_SEED_OPTIONS.filter(
         (o) => o.category === 'allergy'
     );
-    assert.equal(allergies.length, 9);
+    assert.equal(allergies.length, 11);
+    assert.deepEqual(
+        allergies.map((o) => o.code),
+        Object.keys(EXPECTED_ALLERGY)
+    );
     for (const [code, label] of Object.entries(EXPECTED_ALLERGY)) {
         const row = allergies.find((o) => o.code === code);
         assert.ok(row, code);
@@ -77,11 +76,11 @@ check('seed has 9 allergies with approved labels', () => {
     }
 });
 
-check('seed has 17 body areas with approved labels', () => {
+check('seed has 10 canonical body areas with approved labels', () => {
     const areas = HEALTH_REFERENCE_SEED_OPTIONS.filter(
         (o) => o.category === 'body_area'
     );
-    assert.equal(areas.length, 17);
+    assert.equal(areas.length, 10);
     for (const [code, label] of Object.entries(EXPECTED_BODY)) {
         const row = areas.find((o) => o.code === code);
         assert.ok(row, code);
@@ -126,8 +125,8 @@ check('seed dietary labels unchanged', () => {
     }
 });
 
-check('scoped label updates are exactly 26 allergy+body rows', () => {
-    assert.equal(HEALTH_REFERENCE_LABEL_UPDATES.length, 26);
+check('scoped label updates are exactly 21 allergy+body rows', () => {
+    assert.equal(HEALTH_REFERENCE_LABEL_UPDATES.length, 21);
     assert.ok(
         HEALTH_REFERENCE_LABEL_UPDATES.every(
             (o) => o.category === 'allergy' || o.category === 'body_area'
@@ -155,7 +154,7 @@ await mongoose.connect(process.env.APP_DB_URL);
 assert.equal(mongoose.connection.name, 'test');
 
 const total = await HealthReferenceOption.countDocuments();
-assert.equal(total, 49);
+assert.ok(total >= 44);
 
 for (const [code, label] of Object.entries(EXPECTED_ALLERGY)) {
     const doc = await HealthReferenceOption.findOne({

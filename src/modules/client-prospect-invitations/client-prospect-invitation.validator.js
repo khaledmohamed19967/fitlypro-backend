@@ -1,5 +1,6 @@
 import Joi from 'joi';
 import { healthOptionIdList } from '../health-reference/health-reference.validator.js';
+import { nutritionStringList } from '../nutrition-profiles/nutrition-profile.validator.js';
 import { applyPhoneContractToValue } from '../../utils/phone.js';
 import { avatarUploadIdSchema } from '../avatars/avatar-upload.validator.js';
 import { bodyPhotoUploadIdsFieldSchema } from '../prospect-body-photos/prospect-body-photo.validator.js';
@@ -224,6 +225,7 @@ export const validateProspectRegistration = Joi.object({
         }),
 
     allergyOptionIds: healthOptionIdList,
+    allergies: nutritionStringList,
     dietaryRestrictionOptionIds: healthOptionIdList,
     avatarUploadId: avatarUploadIdSchema.allow(null).optional(),
     bodyPhotoUploadIds: bodyPhotoUploadIdsFieldSchema,

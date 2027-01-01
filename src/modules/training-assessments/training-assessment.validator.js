@@ -1,19 +1,28 @@
 import Joi from 'joi';
 import {
     TRAINING_ASSESSMENT_APPROACH,
+    TRAINING_ASSESSMENT_BODY_FAT_PERCENT_MAX,
     TRAINING_ASSESSMENT_CONSISTENCY,
     TRAINING_ASSESSMENT_FOCUS,
+    TRAINING_ASSESSMENT_HEIGHT_CM_MAX,
+    TRAINING_ASSESSMENT_HEIGHT_CM_MIN,
     TRAINING_ASSESSMENT_IDEMPOTENCY_KEY_MAX_LENGTH,
     TRAINING_ASSESSMENT_IDEMPOTENCY_KEY_MIN_LENGTH,
     TRAINING_ASSESSMENT_LAST_REGULAR,
     TRAINING_ASSESSMENT_LEVELS,
+    TRAINING_ASSESSMENT_LIMB_CIRCUMFERENCE_CM_MAX,
     TRAINING_ASSESSMENT_MEDICAL_CLEARANCE,
     TRAINING_ASSESSMENT_NOTES_MAX_LENGTH,
     TRAINING_ASSESSMENT_PREFERRED_TIME,
     TRAINING_ASSESSMENT_PREVIOUS_EXPERIENCE,
     TRAINING_ASSESSMENT_RATINGS,
     TRAINING_ASSESSMENT_READINESS,
+    TRAINING_ASSESSMENT_SKELETAL_MUSCLE_MASS_KG_MAX,
     TRAINING_ASSESSMENT_TEXT_MAX_LENGTH,
+    TRAINING_ASSESSMENT_TORSO_CIRCUMFERENCE_CM_MAX,
+    TRAINING_ASSESSMENT_TOTAL_BODY_WATER_L_MAX,
+    TRAINING_ASSESSMENT_WEIGHT_KG_MAX,
+    TRAINING_ASSESSMENT_WEIGHT_KG_MIN,
 } from './training-assessment.constants.js';
 
 const objectId = Joi.string()
@@ -27,6 +36,14 @@ const objectId = Joi.string()
 const optionalEnum = (values) => Joi.string().valid(...values).allow(null);
 
 const optionalString = (maxLength) => Joi.string().max(maxLength).allow('');
+
+const optionalNumber = ({ min, max, greaterThan } = {}) => {
+    let schema = Joi.number().strict().allow(null);
+    if (greaterThan != null) schema = schema.greater(greaterThan);
+    if (min != null) schema = schema.min(min);
+    if (max != null) schema = schema.max(max);
+    return schema;
+};
 
 const trainingBackgroundSchema = Joi.object({
     previousTrainingExperience: optionalEnum(TRAINING_ASSESSMENT_PREVIOUS_EXPERIENCE),
@@ -68,12 +85,87 @@ const trainerEvaluationSchema = Joi.object({
     finalNotes: optionalString(TRAINING_ASSESSMENT_NOTES_MAX_LENGTH),
 }).unknown(false);
 
+const bodyCompositionSchema = Joi.object({
+    heightCm: optionalNumber({
+        min: TRAINING_ASSESSMENT_HEIGHT_CM_MIN,
+        max: TRAINING_ASSESSMENT_HEIGHT_CM_MAX,
+    }),
+    currentWeightKg: optionalNumber({
+        min: TRAINING_ASSESSMENT_WEIGHT_KG_MIN,
+        max: TRAINING_ASSESSMENT_WEIGHT_KG_MAX,
+    }),
+    bodyFatPercent: optionalNumber({
+        greaterThan: 0,
+        max: TRAINING_ASSESSMENT_BODY_FAT_PERCENT_MAX,
+    }),
+    skeletalMuscleMassKg: optionalNumber({
+        greaterThan: 0,
+        max: TRAINING_ASSESSMENT_SKELETAL_MUSCLE_MASS_KG_MAX,
+    }),
+    totalBodyWaterL: optionalNumber({
+        greaterThan: 0,
+        max: TRAINING_ASSESSMENT_TOTAL_BODY_WATER_L_MAX,
+    }),
+    visceralFatLevel: optionalNumber({ greaterThan: 0 }),
+    waistCm: optionalNumber({
+        greaterThan: 0,
+        max: TRAINING_ASSESSMENT_TORSO_CIRCUMFERENCE_CM_MAX,
+    }),
+    hipCm: optionalNumber({
+        greaterThan: 0,
+        max: TRAINING_ASSESSMENT_TORSO_CIRCUMFERENCE_CM_MAX,
+    }),
+    chestCm: optionalNumber({
+        greaterThan: 0,
+        max: TRAINING_ASSESSMENT_TORSO_CIRCUMFERENCE_CM_MAX,
+    }),
+    rightArmCm: optionalNumber({
+        greaterThan: 0,
+        max: TRAINING_ASSESSMENT_LIMB_CIRCUMFERENCE_CM_MAX,
+    }),
+    leftArmCm: optionalNumber({
+        greaterThan: 0,
+        max: TRAINING_ASSESSMENT_LIMB_CIRCUMFERENCE_CM_MAX,
+    }),
+    rightThighCm: optionalNumber({
+        greaterThan: 0,
+        max: TRAINING_ASSESSMENT_LIMB_CIRCUMFERENCE_CM_MAX,
+    }),
+    leftThighCm: optionalNumber({
+        greaterThan: 0,
+        max: TRAINING_ASSESSMENT_LIMB_CIRCUMFERENCE_CM_MAX,
+    }),
+    rightCalfCm: optionalNumber({
+        greaterThan: 0,
+        max: TRAINING_ASSESSMENT_LIMB_CIRCUMFERENCE_CM_MAX,
+    }),
+    leftCalfCm: optionalNumber({
+        greaterThan: 0,
+        max: TRAINING_ASSESSMENT_LIMB_CIRCUMFERENCE_CM_MAX,
+    }),
+    targetWeightKg: optionalNumber({
+        min: TRAINING_ASSESSMENT_WEIGHT_KG_MIN,
+        max: TRAINING_ASSESSMENT_WEIGHT_KG_MAX,
+    }),
+    targetBodyFatPercent: optionalNumber({
+        greaterThan: 0,
+        max: TRAINING_ASSESSMENT_BODY_FAT_PERCENT_MAX,
+    }),
+    targetSkeletalMuscleMassKg: optionalNumber({
+        greaterThan: 0,
+        max: TRAINING_ASSESSMENT_SKELETAL_MUSCLE_MASS_KG_MAX,
+    }),
+    bodyCompositionAssessment: optionalString(TRAINING_ASSESSMENT_NOTES_MAX_LENGTH),
+    measurementNotes: optionalString(TRAINING_ASSESSMENT_NOTES_MAX_LENGTH),
+}).unknown(false);
+
 const answersSchema = Joi.object({
     trainingBackground: trainingBackgroundSchema,
     physicalAssessment: physicalAssessmentSchema,
     trainingLimitations: trainingLimitationsSchema,
     trainingRecommendations: trainingRecommendationsSchema,
     trainerEvaluation: trainerEvaluationSchema,
+    bodyComposition: bodyCompositionSchema,
 }).unknown(false);
 
 const protectedFields = {

@@ -1,6 +1,10 @@
 import mongoose from 'mongoose';
 import { CLIENT_REGISTRATION_REQUEST_STATUSES } from './client-registration-request.constants.js';
 import { ALL_BODY_PHOTO_TYPES } from '../prospect-body-photos/prospect-body-photo.constants.js';
+import {
+    NUTRITION_LIST_ITEM_MAX_LENGTH,
+    NUTRITION_LIST_MAX_ITEMS,
+} from '../nutrition-profiles/nutrition-profile.constants.js';
 
 /**
  * Prospect-submitted registration payload awaiting coach approval.
@@ -250,6 +254,25 @@ const clientRegistrationRequestSchema = new mongoose.Schema(
             default: null,
         },
         allergyOptionIds: objectIdArray,
+        allergies: {
+            type: [String],
+            default: [],
+            validate: {
+                validator(arr) {
+                    return (
+                        Array.isArray(arr) &&
+                        arr.length <= NUTRITION_LIST_MAX_ITEMS &&
+                        arr.every(
+                            (s) =>
+                                typeof s === 'string' &&
+                                s.trim().length > 0 &&
+                                s.trim().length <= NUTRITION_LIST_ITEM_MAX_LENGTH
+                        )
+                    );
+                },
+                message: `Each allergy must be a string up to ${NUTRITION_LIST_ITEM_MAX_LENGTH} characters`,
+            },
+        },
         dietaryRestrictionOptionIds: objectIdArray,
 
         // --- Approval workflow ---

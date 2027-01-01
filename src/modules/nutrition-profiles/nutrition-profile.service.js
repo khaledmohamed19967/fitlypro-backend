@@ -7,10 +7,14 @@ import {
     normalizeProfilePayload,
 } from './nutrition-profile.mapper.js';
 import { validateHealthOptionIdsForCategory } from '../health-reference/health-reference.helpers.js';
+import { normalizeNutritionAllergySelection } from '../health-reference/allergy-selection.js';
 import mongoose from 'mongoose';
 
 /**
  * Validate ID-based selections against the health reference catalog.
+ * Allergy `none`/`other` are accepted as catalog IDs, then normalized so they
+ * are not stored as ordinary food-allergy profile records.
+ *
  * @param {object} body
  * @param {import('mongoose').Document|null} existingProfile
  */
@@ -22,14 +26,20 @@ const validateNutritionProfileOptionIds = async (body, existingProfile, session)
         (id) => id.toString()
     );
 
-    if (body.allergyOptionIds !== undefined) {
-        await validateHealthOptionIdsForCategory({
-            category: 'allergy',
-            requestedIds: body.allergyOptionIds,
+    if (body.allergyOptionIds !== undefined || body.allergies !== undefined) {
+        const normalized = await normalizeNutritionAllergySelection({
+            allergyOptionIds: body.allergyOptionIds,
+            allergies: body.allergies,
             existingIds: existingAllergyIds,
             fieldName: 'allergyOptionIds',
             session,
         });
+        if (normalized.allergyOptionIds !== undefined) {
+            body.allergyOptionIds = normalized.allergyOptionIds;
+        }
+        if (normalized.allergies !== undefined) {
+            body.allergies = normalized.allergies;
+        }
     }
 
     if (body.dietaryRestrictionOptionIds !== undefined) {

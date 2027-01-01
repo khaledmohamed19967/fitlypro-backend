@@ -124,10 +124,10 @@ async function main() {
         fail('Catalog category medical_condition is declared', 'missing from constants');
     }
 
-    if (MEDICAL_SEED.length === 15) {
-        pass('Seed defines 15 medical condition options');
+    if (MEDICAL_SEED.length === 10) {
+        pass('Seed defines 10 medical condition options');
     } else {
-        fail('Seed defines 15 medical condition options', String(MEDICAL_SEED.length));
+        fail('Seed defines 10 medical condition options', String(MEDICAL_SEED.length));
     }
 
     const allergyBefore = await HealthReferenceOption.findOne({
@@ -162,7 +162,7 @@ async function main() {
         category: 'dietary_restriction',
     });
 
-    if (afterFirst === 15 && afterSecond === 15) {
+    if (afterFirst === 10 && afterSecond === 10) {
         pass('Medical condition seed is idempotent');
     } else {
         fail('Medical condition seed is idempotent', `first=${afterFirst} second=${afterSecond}`);
@@ -199,23 +199,65 @@ async function main() {
         );
     }
 
-    const asthma = await HealthReferenceOption.findOne({
+    const pcos = await HealthReferenceOption.findOne({
         category: 'medical_condition',
-        code: 'asthma',
+        code: 'pcos',
         status: 'active',
     });
-    const anemia = await HealthReferenceOption.findOne({
+    const diabetes = await HealthReferenceOption.findOne({
         category: 'medical_condition',
-        code: 'anemia',
+        code: 'diabetes',
         status: 'active',
     });
-    const leftKnee = await HealthReferenceOption.findOne({
+    const noneBaseline = await HealthReferenceOption.findOne({
+        category: 'medical_condition',
+        code: 'none_healthy_baseline',
+        status: 'active',
+    });
+    const knee = await HealthReferenceOption.findOne({
         category: 'body_area',
-        code: 'left_knee',
+        code: 'knee',
         status: 'active',
     });
-    if (!asthma || !anemia || !leftKnee) {
-        throw new Error('Required catalog rows asthma, anemia, and left_knee are missing');
+    if (!pcos || !diabetes || !noneBaseline || !knee) {
+        throw new Error('Required catalog rows pcos, diabetes, none_healthy_baseline, and knee are missing');
+    }
+
+    const obsoleteDocs = await HealthReferenceOption.find({
+        category: 'medical_condition',
+        code: {
+            $in: [
+                'type_1_diabetes',
+                'type_2_diabetes',
+                'heart_condition',
+                'asthma',
+                'chronic_respiratory_condition',
+                'epilepsy',
+                'multiple_sclerosis',
+                'gerd',
+                'ibs',
+                'ibd',
+                'kidney_disease',
+                'liver_disease',
+                'anemia',
+            ],
+        },
+    });
+    if (obsoleteDocs.length === 13 && obsoleteDocs.every((d) => d.status === 'inactive')) {
+        pass('All 13 obsolete medical conditions are inactive and not deleted');
+    } else {
+        fail('All 13 obsolete medical conditions are inactive and not deleted', `count=${obsoleteDocs.length}`);
+    }
+
+    const dupAgg = await HealthReferenceOption.aggregate([
+        { $match: { category: 'medical_condition' } },
+        { $group: { _id: { category: '$category', code: '$code' }, count: { $sum: 1 } } },
+        { $match: { count: { $gt: 1 } } },
+    ]);
+    if (dupAgg.length === 0) {
+        pass('No duplicate medical_condition (category, code) records exist');
+    } else {
+        fail('No duplicate medical_condition (category, code) records exist', JSON.stringify(dupAgg));
     }
 
     const tooLong = validateCreateClient.validate({
@@ -232,9 +274,9 @@ async function main() {
         {
             ...baseClient(suffix, `medcond-client-${suffix}@test.com`),
             medicalConditions: 'Legacy note stays text',
-            medicalConditionOptionIds: [asthma._id.toString(), anemia._id.toString()],
+            medicalConditionOptionIds: [pcos._id.toString(), diabetes._id.toString()],
             medicalConditionOther: '  custom condition  ',
-            injuryAreaOptionIds: [leftKnee._id.toString()],
+            injuryAreaOptionIds: [knee._id.toString()],
             injuryDetails: 'knee note',
         },
         trainerId
@@ -243,12 +285,12 @@ async function main() {
     const stored = await User.findById(created.id);
     const storedIds = (stored.medicalConditionOptionIds ?? []).map((id) => id.toString());
     if (
-        storedIds.includes(asthma._id.toString()) &&
-        storedIds.includes(anemia._id.toString()) &&
+        storedIds.includes(pcos._id.toString()) &&
+        storedIds.includes(diabetes._id.toString()) &&
         stored.medicalConditionOther === 'custom condition' &&
         stored.medicalConditions === 'Legacy note stays text' &&
-        (stored.injuryAreaOptionIds ?? []).map((id) => id.toString()).includes(leftKnee._id.toString()) &&
-        created.medicalConditionOptions?.some((option) => option.code === 'asthma') &&
+        (stored.injuryAreaOptionIds ?? []).map((id) => id.toString()).includes(knee._id.toString()) &&
+        created.medicalConditionOptions?.some((option) => option.code === 'pcos') &&
         created.medicalConditions === 'Legacy note stays text'
     ) {
         pass('Create persists medical condition ids, custom text, labels, and legacy note');
@@ -268,7 +310,7 @@ async function main() {
         clientService.createClient(
             {
                 ...baseClient(suffix, `medcond-cross-${suffix}@test.com`),
-                medicalConditionOptionIds: [leftKnee._id.toString()],
+                medicalConditionOptionIds: [knee._id.toString()],
             },
             trainerId
         ),
@@ -327,10 +369,10 @@ async function main() {
     );
     if (
         kept.firstName === 'Kept' &&
-        kept.medicalConditionOptionIds.includes(asthma._id.toString()) &&
+        kept.medicalConditionOptionIds.includes(pcos._id.toString()) &&
         kept.medicalConditionOther === 'custom condition' &&
         kept.medicalConditions === 'Legacy note stays text' &&
-        kept.injuryAreaOptionIds.includes(leftKnee._id.toString()) &&
+        kept.injuryAreaOptionIds.includes(knee._id.toString()) &&
         kept.injuryDetails === 'knee note'
     ) {
         pass('Omitted medical fields preserve selections, custom text, and injuries');
@@ -394,7 +436,7 @@ async function main() {
     await expectApiError(
         clientService.updateClient(
             created.id,
-            { medicalConditionOptionIds: [leftKnee._id.toString(), temporary._id.toString()] },
+            { medicalConditionOptionIds: [knee._id.toString(), temporary._id.toString()] },
             trainerId
         ),
         400,
@@ -415,7 +457,7 @@ async function main() {
         Array.isArray(detail.medicalConditionOptionIds) &&
         detail.medicalConditionOptions?.some((option) => option.id === temporary._id.toString()) &&
         detail.medicalConditions === 'Legacy note stays text' &&
-        detail.injuryAreaOptions?.some((option) => option.code === 'left_knee')
+        detail.injuryAreaOptions?.some((option) => option.code === 'knee')
     ) {
         pass('Client detail returns medical condition ids, labels, legacy text, and injuries');
     } else {
@@ -440,16 +482,16 @@ async function main() {
             email: `medcond-prospect-${suffix}@test.com`,
             primaryFitnessGoal: 'general_fitness',
             medicalConditions: 'Prospect legacy note',
-            medicalConditionOptionIds: [asthma._id.toString()],
+            medicalConditionOptionIds: [pcos._id.toString()],
             medicalConditionOther: 'prospect custom',
-            injuryAreaOptionIds: [leftKnee._id.toString()],
+            injuryAreaOptionIds: [knee._id.toString()],
         }
     );
     createdRequestIds.push(registered.registrationRequestId);
     const requestDoc = await ClientRegistrationRequest.findById(registered.registrationRequestId);
     const requestIds = (requestDoc.medicalConditionOptionIds ?? []).map((id) => id.toString());
     if (
-        requestIds.includes(asthma._id.toString()) &&
+        requestIds.includes(pcos._id.toString()) &&
         requestDoc.medicalConditionOther === 'prospect custom' &&
         requestDoc.medicalConditions === 'Prospect legacy note'
     ) {
@@ -496,11 +538,11 @@ async function main() {
     const approvedDetail = await clientService.getClientById(approved.clientId, trainerId);
     const approvedIds = (approvedUser.medicalConditionOptionIds ?? []).map((id) => id.toString());
     if (
-        approvedIds.includes(asthma._id.toString()) &&
+        approvedIds.includes(pcos._id.toString()) &&
         approvedUser.medicalConditionOther === 'prospect custom' &&
         approvedUser.medicalConditions === 'Prospect legacy note' &&
-        (approvedUser.injuryAreaOptionIds ?? []).map((id) => id.toString()).includes(leftKnee._id.toString()) &&
-        approvedDetail.medicalConditionOptions?.some((option) => option.code === 'asthma')
+        (approvedUser.injuryAreaOptionIds ?? []).map((id) => id.toString()).includes(knee._id.toString()) &&
+        approvedDetail.medicalConditionOptions?.some((option) => option.code === 'pcos')
     ) {
         pass('Approval copies medical conditions, custom text, legacy note, and injuries');
     } else {

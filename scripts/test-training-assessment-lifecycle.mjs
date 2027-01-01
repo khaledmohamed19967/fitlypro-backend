@@ -226,6 +226,8 @@ const pathFor = (clientId, assessmentId) =>
 let draftId;
 let completedId;
 let correctionId;
+let bodyCompositionDraftId;
+let bodyCompositionCompletedId;
 
 try {
     await test('create draft requires idempotencyKey', async () => {
@@ -250,6 +252,10 @@ try {
         assert.equal(
             res.json.data.assessment.answers.physicalAssessment.mobilityFlexibility,
             null
+        );
+        assert.deepEqual(
+            res.json.data.assessment.answers.bodyComposition,
+            emptyTrainingAssessmentAnswers().bodyComposition
         );
         draftId = res.json.data.assessment.id;
     });
@@ -322,7 +328,7 @@ try {
         const unknownField = await send('PATCH', pathFor(assigned, draftId), owner, {
             revision: 2,
             answers: {
-                bodyComposition: { weightKg: 80 },
+                sleepQuality: { rating: 'good' },
             },
         });
         assert.equal(unknownField.status, 400, JSON.stringify(unknownField.json));
@@ -564,6 +570,340 @@ try {
     await test('cross-client assessment IDs cannot be accessed', async () => {
         const res = await send('GET', pathFor(assigned, otherClientDraftId), owner);
         assert.equal(res.status, 404, JSON.stringify(res.json));
+    });
+
+    const emptyBodyComposition = () => emptyTrainingAssessmentAnswers().bodyComposition;
+
+    await test('create draft with partial bodyComposition defaults missing numerics to null', async () => {
+        const res = await send('POST', pathFor(assigned), owner, {
+            idempotencyKey: 'training-body-composition-partial',
+            answers: {
+                bodyComposition: {
+                    heightCm: 172.5,
+                    currentWeightKg: 68.25,
+                    measurementNotes: 'Morning measurement',
+                },
+            },
+        });
+        assert.equal(res.status, 201, JSON.stringify(res.json));
+        const body = res.json.data.assessment.answers.bodyComposition;
+        assert.equal(body.heightCm, 172.5);
+        assert.equal(body.currentWeightKg, 68.25);
+        assert.equal(body.bodyFatPercent, null);
+        assert.equal(body.waistCm, null);
+        assert.equal(body.visceralFatLevel, null);
+        assert.equal(body.measurementNotes, 'Morning measurement');
+        assert.equal(body.bodyCompositionAssessment, '');
+        assert.equal(typeof body.heightCm, 'number');
+        assert.notEqual(body.bodyFatPercent, 0);
+        bodyCompositionDraftId = res.json.data.assessment.id;
+    });
+
+    await test('partial bodyComposition update preserves omitted fields and other sections', async () => {
+        const seeded = await send('PATCH', pathFor(assigned, bodyCompositionDraftId), owner, {
+            revision: 1,
+            answers: {
+                trainingBackground: { previousTrainingExperience: 'intermediate' },
+                bodyComposition: {
+                    bodyFatPercent: 18.4,
+                    waistCm: 81.2,
+                    bodyCompositionAssessment: 'Baseline scan',
+                },
+            },
+        });
+        assert.equal(seeded.status, 200, JSON.stringify(seeded.json));
+
+        const res = await send('PATCH', pathFor(assigned, bodyCompositionDraftId), owner, {
+            revision: 2,
+            answers: {
+                bodyComposition: { hipCm: 96.5 },
+            },
+        });
+        assert.equal(res.status, 200, JSON.stringify(res.json));
+        assert.equal(res.json.data.assessment.revision, 3);
+        const body = res.json.data.assessment.answers.bodyComposition;
+        assert.equal(body.heightCm, 172.5);
+        assert.equal(body.currentWeightKg, 68.25);
+        assert.equal(body.bodyFatPercent, 18.4);
+        assert.equal(body.waistCm, 81.2);
+        assert.equal(body.hipCm, 96.5);
+        assert.equal(body.bodyCompositionAssessment, 'Baseline scan');
+        assert.equal(body.measurementNotes, 'Morning measurement');
+        assert.equal(
+            res.json.data.assessment.answers.trainingBackground.previousTrainingExperience,
+            'intermediate'
+        );
+    });
+
+    await test('reload returns stored bodyComposition numbers, nulls, and notes', async () => {
+        const res = await send('GET', pathFor(assigned, bodyCompositionDraftId), owner);
+        assert.equal(res.status, 200, JSON.stringify(res.json));
+        const body = res.json.data.assessment.answers.bodyComposition;
+        assert.deepEqual(Object.keys(body), Object.keys(emptyBodyComposition()));
+        assert.equal(body.heightCm, 172.5);
+        assert.equal(body.currentWeightKg, 68.25);
+        assert.equal(body.bodyFatPercent, 18.4);
+        assert.equal(body.skeletalMuscleMassKg, null);
+        assert.equal(body.measurementNotes, 'Morning measurement');
+        assert.equal(body.bodyCompositionAssessment, 'Baseline scan');
+    });
+
+    await test('explicit null clears a numeric bodyComposition field', async () => {
+        const res = await send('PATCH', pathFor(assigned, bodyCompositionDraftId), owner, {
+            revision: 3,
+            answers: {
+                bodyComposition: { bodyFatPercent: null, measurementNotes: '' },
+            },
+        });
+        assert.equal(res.status, 200, JSON.stringify(res.json));
+        const body = res.json.data.assessment.answers.bodyComposition;
+        assert.equal(body.bodyFatPercent, null);
+        assert.equal(body.measurementNotes, '');
+        assert.equal(body.heightCm, 172.5);
+        assert.equal(body.waistCm, 81.2);
+    });
+
+    await test('invalid bodyComposition numbers and text are rejected', async () => {
+        const revision = 4;
+        const invalidPayloads = [
+            { heightCm: '' },
+            { currentWeightKg: 0 },
+            { bodyFatPercent: -1 },
+            { waistCm: 0 },
+            { heightCm: 49 },
+            { heightCm: 251 },
+            { currentWeightKg: 19 },
+            { currentWeightKg: 301 },
+            { bodyFatPercent: 70.1 },
+            { skeletalMuscleMassKg: 151 },
+            { totalBodyWaterL: 101 },
+            { visceralFatLevel: 0 },
+            { rightArmCm: 151 },
+            { measurementNotes: 12 },
+            { bodyCompositionAssessment: 'x'.repeat(1001) },
+            { measurementNotes: 'x'.repeat(1001) },
+        ];
+
+        for (const bodyComposition of invalidPayloads) {
+            const res = await send('PATCH', pathFor(assigned, bodyCompositionDraftId), owner, {
+                revision,
+                answers: { bodyComposition },
+            });
+            assert.equal(res.status, 400, JSON.stringify({ bodyComposition, json: res.json }));
+        }
+    });
+
+    await test('unknown bodyComposition keys bmi, waistToHipRatio, and weightKg are rejected', async () => {
+        for (const key of ['bmi', 'waistToHipRatio', 'weightKg']) {
+            const res = await send('PATCH', pathFor(assigned, bodyCompositionDraftId), owner, {
+                revision: 4,
+                answers: { bodyComposition: { [key]: 22 } },
+            });
+            assert.equal(res.status, 400, JSON.stringify({ key, json: res.json }));
+        }
+    });
+
+    await test('list returns the full bodyComposition section', async () => {
+        const res = await send('GET', pathFor(assigned), owner);
+        assert.equal(res.status, 200, JSON.stringify(res.json));
+        const listed = res.json.data.assessments.find(
+            (item) => item.id === bodyCompositionDraftId
+        );
+        assert.ok(listed);
+        assert.deepEqual(
+            Object.keys(listed.answers.bodyComposition),
+            Object.keys(emptyBodyComposition())
+        );
+        assert.equal(listed.answers.bodyComposition.heightCm, 172.5);
+        assert.equal(listed.answers.bodyComposition.bodyFatPercent, null);
+    });
+
+    await test('complete succeeds when bodyComposition is omitted', async () => {
+        const created = await send('POST', pathFor(assigned), owner, {
+            idempotencyKey: 'training-complete-without-body-composition',
+            answers: {
+                trainingBackground: { previousTrainingExperience: 'beginner' },
+                physicalAssessment: { mobilityFlexibility: 'good' },
+            },
+        });
+        assert.equal(created.status, 201, JSON.stringify(created.json));
+
+        const res = await send(
+            'POST',
+            `${pathFor(assigned, created.json.data.assessment.id)}/complete`,
+            owner,
+            { revision: 1 }
+        );
+        assert.equal(res.status, 200, JSON.stringify(res.json));
+        assert.equal(res.json.data.assessment.status, 'completed');
+        assert.deepEqual(
+            res.json.data.assessment.answers.bodyComposition,
+            emptyBodyComposition()
+        );
+    });
+
+    await test('complete with populated bodyComposition stores the snapshot', async () => {
+        const populated = {
+            heightCm: 172.5,
+            currentWeightKg: 68.25,
+            bodyFatPercent: 17.8,
+            skeletalMuscleMassKg: 29.4,
+            totalBodyWaterL: 38.1,
+            visceralFatLevel: 7,
+            waistCm: 80.5,
+            hipCm: 96.5,
+            chestCm: 94,
+            rightArmCm: 31.2,
+            leftArmCm: 30.8,
+            rightThighCm: 54.1,
+            leftThighCm: 53.9,
+            rightCalfCm: 36.4,
+            leftCalfCm: 36.2,
+            targetWeightKg: 66,
+            targetBodyFatPercent: 15,
+            targetSkeletalMuscleMassKg: 31,
+            bodyCompositionAssessment: 'Improved from baseline',
+            measurementNotes: 'Measured after warm-up',
+        };
+
+        const patched = await send('PATCH', pathFor(assigned, bodyCompositionDraftId), owner, {
+            revision: 4,
+            answers: {
+                physicalAssessment: { mobilityFlexibility: 'good' },
+                bodyComposition: populated,
+            },
+        });
+        assert.equal(patched.status, 200, JSON.stringify(patched.json));
+
+        const res = await send(
+            'POST',
+            `${pathFor(assigned, bodyCompositionDraftId)}/complete`,
+            owner,
+            { revision: 5 }
+        );
+        assert.equal(res.status, 200, JSON.stringify(res.json));
+        assert.equal(res.json.data.assessment.status, 'completed');
+        assert.deepEqual(res.json.data.assessment.answers.bodyComposition, populated);
+        bodyCompositionCompletedId = res.json.data.assessment.id;
+    });
+
+    await test('get completed assessment returns the full bodyComposition snapshot', async () => {
+        const res = await send('GET', pathFor(assigned, bodyCompositionCompletedId), owner);
+        assert.equal(res.status, 200, JSON.stringify(res.json));
+        assert.equal(res.json.data.assessment.status, 'completed');
+        assert.equal(res.json.data.assessment.answers.bodyComposition.heightCm, 172.5);
+        assert.equal(res.json.data.assessment.answers.bodyComposition.visceralFatLevel, 7);
+        assert.equal(
+            res.json.data.assessment.answers.bodyComposition.measurementNotes,
+            'Measured after warm-up'
+        );
+    });
+
+    await test('completed bodyComposition assessments still reject PATCH with 409', async () => {
+        const res = await send('PATCH', pathFor(assigned, bodyCompositionCompletedId), owner, {
+            revision: 6,
+            answers: { bodyComposition: { currentWeightKg: 70 } },
+        });
+        assert.equal(res.status, 409, JSON.stringify(res.json));
+        assert.equal(res.json.errors?.[0]?.code, 'NOT_A_DRAFT');
+    });
+
+    await test('correction drafts copy bodyComposition and leave the original unchanged', async () => {
+        const res = await send(
+            'POST',
+            `${pathFor(assigned, bodyCompositionCompletedId)}/corrections`,
+            owner,
+            {}
+        );
+        assert.equal(res.status, 201, JSON.stringify(res.json));
+        assert.equal(res.json.data.assessment.status, 'draft');
+        assert.equal(
+            res.json.data.assessment.correctsAssessmentId,
+            bodyCompositionCompletedId
+        );
+        assert.equal(res.json.data.assessment.answers.bodyComposition.heightCm, 172.5);
+        assert.equal(res.json.data.assessment.answers.bodyComposition.currentWeightKg, 68.25);
+        assert.equal(
+            res.json.data.assessment.answers.bodyComposition.measurementNotes,
+            'Measured after warm-up'
+        );
+
+        const original = await send(
+            'GET',
+            pathFor(assigned, bodyCompositionCompletedId),
+            owner
+        );
+        assert.equal(original.status, 200, JSON.stringify(original.json));
+        assert.equal(original.json.data.assessment.status, 'completed');
+        assert.equal(original.json.data.assessment.answers.bodyComposition.heightCm, 172.5);
+        assert.equal(
+            original.json.data.assessment.answers.bodyComposition.currentWeightKg,
+            68.25
+        );
+    });
+
+    await test('historical assessments without bodyComposition remain readable and writable', async () => {
+        const historicalAnswers = emptyTrainingAssessmentAnswers();
+        delete historicalAnswers.bodyComposition;
+        historicalAnswers.trainingBackground.previousTrainingExperience = 'beginner';
+        historicalAnswers.physicalAssessment.mobilityFlexibility = 'fair';
+
+        const historicalId = put(TrainingAssessment, {
+            clientId: assigned,
+            trainerId: owner,
+            status: 'draft',
+            answers: historicalAnswers,
+            revision: 1,
+        });
+        const stored = table(TrainingAssessment).get(historicalId);
+        delete stored.answers.bodyComposition;
+
+        const read = await send('GET', pathFor(assigned, historicalId), owner);
+        assert.equal(read.status, 200, JSON.stringify(read.json));
+        assert.deepEqual(
+            read.json.data.assessment.answers.bodyComposition,
+            emptyBodyComposition()
+        );
+
+        const list = await send('GET', pathFor(assigned), owner);
+        assert.equal(list.status, 200, JSON.stringify(list.json));
+        const listed = list.json.data.assessments.find((item) => item.id === historicalId);
+        assert.ok(listed);
+        assert.deepEqual(listed.answers.bodyComposition, emptyBodyComposition());
+
+        const updated = await send('PATCH', pathFor(assigned, historicalId), owner, {
+            revision: 1,
+            answers: {
+                bodyComposition: { heightCm: 168, currentWeightKg: 61.5 },
+            },
+        });
+        assert.equal(updated.status, 200, JSON.stringify(updated.json));
+        assert.equal(updated.json.data.assessment.answers.bodyComposition.heightCm, 168);
+        assert.equal(updated.json.data.assessment.answers.bodyComposition.bodyFatPercent, null);
+
+        const completed = await send(
+            'POST',
+            `${pathFor(assigned, historicalId)}/complete`,
+            owner,
+            { revision: 2 }
+        );
+        assert.equal(completed.status, 200, JSON.stringify(completed.json));
+        assert.equal(completed.json.data.assessment.status, 'completed');
+        assert.equal(completed.json.data.assessment.answers.bodyComposition.heightCm, 168);
+    });
+
+    await test('client profile measurement changes do not mutate saved assessment snapshots', async () => {
+        const assignedUser = table(User).get(assigned);
+        assignedUser.height = 190;
+        assignedUser.currentWeight = 90;
+        assignedUser.targetWeight = 80;
+
+        const res = await send('GET', pathFor(assigned, bodyCompositionCompletedId), owner);
+        assert.equal(res.status, 200, JSON.stringify(res.json));
+        assert.equal(res.json.data.assessment.answers.bodyComposition.heightCm, 172.5);
+        assert.equal(res.json.data.assessment.answers.bodyComposition.currentWeightKg, 68.25);
+        assert.equal(assignedUser.height, 190);
+        assert.equal(assignedUser.currentWeight, 90);
     });
 } finally {
     await new Promise((resolve) => server.close(resolve));
